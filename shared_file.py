@@ -97,6 +97,8 @@ def merge(base, local, remote, choices=None):
 
 
 def read(path):
+    if Path(path).is_symlink():
+        raise ValueError('공유 파일의 바로가기 대신 실제 파일을 선택하세요.')
     with Path(path).open('rb') as stream:
         raw = stream.read(FILE_LIMIT + 1)
     if len(raw) > FILE_LIMIT:
@@ -258,7 +260,9 @@ class Workspace:
                 raise ValueError('모든 연결 삭제는 저장 버튼으로 확인하세요.')
             all_keys, all_names = {**remote.keys, **keys}, {**remote.names, **names}
             proposed = pack(merged, all_keys, all_names)
-            if merged != remote.rows or (bool(remote.keys) and not self.include_keys):
+            used_names = {r[f] for r in merged for f in portable.KEY_FIELDS if r[f]}
+            alias_changed = any(all_names[n] != remote.names.get(n) for n in used_names)
+            if merged != remote.rows or (bool(remote.keys) and not self.include_keys) or alias_changed:
                 backup = self.store.root / 'shared-recovery.mobaquick.zip'
                 self.store._atomic(backup, before)
                 if read(self.path)[0] != before:

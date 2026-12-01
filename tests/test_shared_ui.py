@@ -76,6 +76,15 @@ class SharedInterfaceTests(unittest.TestCase):
         self.assertFalse(self.window.workspace.include_keys)
         self.assertFalse(self.window.shared_keys.isChecked())
 
+    def test_fixing_incomplete_input_resumes_automatic_save(self):
+        self.window.grid.set_rows([{**core.new_row(core.DEFAULTS), 'name': 'in progress'}])
+        self.window.poll_shared()
+        self.assertTrue(self.window.shared_error)
+        self.window.grid.item(0, 1).setText('192.0.2.99')
+        self.window.poll_shared()
+        self.assertFalse(self.window.shared_error)
+        self.assertEqual(shared.read(self.path)[1].rows[0]['host'], '192.0.2.99')
+
     def test_restart_restores_unsaved_conflicting_draft(self):
         self.window.grid.set_rows([self.row()])
         self.window.poll_shared()

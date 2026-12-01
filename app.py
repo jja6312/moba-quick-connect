@@ -1019,6 +1019,7 @@ class MainWindow(QMainWindow):
         self.registration_thread = None
         self.workspace = None
         self.shared_error = ''
+        self.shared_error_snapshot = None
         try:
             self.workspace = shared_file.Workspace(store)
         except (OSError, ValueError) as exc:
@@ -1287,7 +1288,7 @@ class MainWindow(QMainWindow):
             return
         if QApplication.activeModalWidget() is not None:
             return
-        if self.shared_error:
+        if self.shared_error and self.grid.rows() == self.shared_error_snapshot:
             self.perform(self.retain_shared_draft)
             return
         self.save_shared()
@@ -1352,6 +1353,7 @@ class MainWindow(QMainWindow):
             return True
         except (OSError, ValueError) as exc:
             self.shared_error = str(exc)
+            self.shared_error_snapshot = copy.deepcopy(snapshot)
             self.refresh_shared_status('확인 필요')
             self.set_status(str(exc), True)
             return False

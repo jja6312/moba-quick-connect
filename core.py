@@ -260,8 +260,8 @@ class Store:
     @staticmethod
     def favorite_key_name(name):
         name = str(name).strip()
-        if not name or len(name) > 80 or any(ord(c) < 32 for c in name):
-            raise ValueError("키 이름은 1~80자로 입력하세요.")
+        if not name or len(name) > 120 or any(ord(c) < 32 for c in name):
+            raise ValueError("키 이름은 1~120자로 입력하세요.")
         return name
 
     def rename_favorite_key(self, path, name):
