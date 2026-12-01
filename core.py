@@ -17,7 +17,7 @@ import uuid
 
 from vendor import mobaxterm_sessions as codec
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 FIELDS = ("host", "protocol", "name", "user", "port", "key_path", "folder",
           "bastion_host", "bastion_user", "bastion_port", "bastion_key_path")
 HEADERS = ("접속 IP", "방식", "연결 이름", "사용자", "포트", "SSH 키 경로", "저장 폴더",
@@ -260,8 +260,8 @@ class Store:
     @staticmethod
     def favorite_key_name(name):
         name = str(name).strip()
-        if not name or len(name) > 80 or any(ord(c) < 32 for c in name):
-            raise ValueError("키 이름은 1~80자로 입력하세요.")
+        if not name or len(name) > 120 or any(ord(c) < 32 for c in name):
+            raise ValueError("키 이름은 1~120자로 입력하세요.")
         return name
 
     def rename_favorite_key(self, path, name):

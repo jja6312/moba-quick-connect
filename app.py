@@ -23,6 +23,7 @@ import fill as spreadsheet_fill
 import integration
 import portable
 import themes
+import shared_file
 from windows import ScopedHotkey, discover_moba, reveal_window
 from key_picker import KeyLibrary, KeyPicker, FavoriteKeysDialog
 
@@ -995,13 +996,14 @@ class RegistrationWorker(QObject):
     finished = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, target, rows, root):
+    def __init__(self, target, rows, root, managed=None):
         super().__init__()
         self.target, self.rows, self.root = target, rows, root
+        self.managed = managed
 
     def run(self):
         try:
-            result = integration.register(self.target, self.rows, self.root, self.progress.emit)
+            result = integration.register(self.target, self.rows, self.root, self.progress.emit, managed=self.managed)
             self.finished.emit(result)
         except Exception as exc:
             self.failed.emit(str(exc))
@@ -1015,6 +1017,13 @@ class MainWindow(QMainWindow):
         self.quitting = False
         self.hotkey = None
         self.registration_thread = None
+        self.workspace = None
+        self.shared_error = ''
+        self.shared_error_snapshot = None
+        try:
+            self.workspace = shared_file.Workspace(store)
+        except (OSError, ValueError) as exc:
+            self.shared_error = str(exc)
         self.setWindowTitle("Moba Quick Connect " + core.VERSION)
         self.setWindowIcon(icon())
         self.resize(860, 520)
@@ -1050,6 +1059,11 @@ class MainWindow(QMainWindow):
         header.addWidget(button("색상", self.pick_theme_color, "quiet"))
         files = button("파일", name="quiet")
         menu = QMenu(files)
+        menu.addAction("공유 파일 열기", self.open_shared)
+        menu.addAction("새 공유 파일", self.create_shared)
+        menu.addAction("공유 파일 저장", lambda: self.save_shared(manual=True))
+        menu.addAction("공유 파일 연결 해제", self.unlink_shared)
+        menu.addSeparator()
         menu.addAction("연결 가져오기", self.import_package)
         menu.addAction("입력한 연결 내보내기 (키 포함)", self.export_current_package)
         menu.addAction("등록 기록 내보내기 (키 포함)", lambda: self.perform(lambda: self.export_package_rows(self.store.state["connections"])))
@@ -1074,6 +1088,15 @@ class MainWindow(QMainWindow):
         self.refresh_profiles()
         self.select_page(0)
         self.apply_theme()
+        if self.workspace and self.workspace.path:
+            self.grid.set_rows(self.workspace.draft or [core.new_row(self.store.profile)])
+            self.shared_keys.setChecked(self.workspace.include_keys)
+        self.refresh_shared_status(self.shared_error)
+        self.shared_timer = QTimer(self)
+        self.shared_timer.setInterval(2500)
+        self.shared_timer.timeout.connect(self.poll_shared)
+        self.shared_timer.start()
+        QShortcut(QKeySequence('Ctrl+S'), self).activated.connect(lambda: self.save_shared(manual=True))
         if not self.store.state["moba_exe"]:
             self.store.state["moba_exe"] = discover_moba()
         self.exe_field.setText(self.store.state["moba_exe"])
@@ -1099,6 +1122,20 @@ class MainWindow(QMainWindow):
         outer = QVBoxLayout(page)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(8)
+        shared = QHBoxLayout()
+        shared.addWidget(button("공유 파일 열기", self.open_shared))
+        shared.addWidget(button("새 파일", self.create_shared))
+        self.shared_label = label("공유 파일을 선택하세요.", "muted")
+        self.shared_label.setMinimumWidth(90)
+        self.shared_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        shared.addWidget(self.shared_label, 1)
+        self.shared_keys = QCheckBox("키 포함")
+        self.shared_keys.setToolTip("공유 ZIP에 키 파일을 포함합니다. ZIP은 암호화되지 않습니다.")
+        self.shared_keys.clicked.connect(self.change_shared_keys)
+        shared.addWidget(self.shared_keys)
+        self.shared_save = button("저장", lambda: self.save_shared(manual=True))
+        shared.addWidget(self.shared_save)
+        outer.addLayout(shared)
         controls = QHBoxLayout()
         controls.addWidget(button("+ 행 추가", lambda: self.grid.append_rows()))
         controls.addWidget(button("행 복제", lambda: self.grid.duplicate_rows()))
@@ -1146,6 +1183,181 @@ class MainWindow(QMainWindow):
         self.bastion_rows.setText("Bastion 모두 접기" if expanded else "Bastion 모두 펼치기")
         self.bastion_rows.blockSignals(False)
 
+    def refresh_shared_status(self, message=''):
+        bound = self.workspace and self.workspace.path
+        title = self.workspace.path.name if bound else '공유 파일을 선택하세요.'
+        self.shared_label.setText(title + (' · ' + message if message else ''))
+        self.shared_label.setToolTip(str(self.workspace.path) if bound else title)
+        self.shared_keys.setEnabled(bool(bound))
+        self.shared_save.setEnabled(bool(bound))
+        self.shared_save.setText('비교 후 저장' if self.shared_error else '저장')
+        self.bulk_action.setText('MobaXterm 반영' if bound else '일괄 추가')
+
+    def retain_shared_draft(self):
+        if self.workspace and self.workspace.path:
+            self.grid.commit_editor()
+            self.workspace.remember(self.grid.rows())
+
+    def confirm_replace_input(self):
+        self.grid.commit_editor()
+        if not any(r.get('host') or r.get('name') for r in self.grid.rows()):
+            return True
+        return QMessageBox.question(self, '공유 파일 열기',
+            '현재 입력을 선택한 파일의 연결로 바꿀까요? 공유 파일의 저장 전 입력은 이 PC에 보관됩니다.',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
+
+    def bind_shared(self, path, *, create=False):
+        if self.registration_thread is not None:
+            raise ValueError('MobaXterm 반영이 끝난 뒤 파일을 선택하세요.')
+        if not self.confirm_replace_input():
+            return
+        self.retain_shared_draft()
+        # Preserve a previous document's draft before changing the binding.
+        cache = self.store.root / 'shared-workspace.json'
+        if cache.exists():
+            raw = cache.read_bytes()
+            digest = __import__('hashlib').sha256(raw).hexdigest()[:24]
+            self.store._atomic(self.store.root / ('shared-draft-' + digest + '.json'), raw)
+        candidate = shared_file.Workspace(self.store, restore=False)
+        if create:
+            rows = candidate.create(path)
+        else:
+            try:
+                rows = candidate.open(path)
+            except shared_file.KeyReview as exc:
+                if QMessageBox.question(self, '공유 키 가져오기', str(exc),
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                    return
+                rows = candidate.open(path, accept_keys=True)
+        self.workspace = candidate
+        self.shared_keys.setChecked(candidate.include_keys)
+        self.grid.history.clear()
+        self.grid.set_rows(rows or [core.new_row(self.store.profile)])
+        self.key_library.changed.emit()
+        self.shared_error = ''
+        self.refresh_shared_status('연결됨')
+        self.select_page(0)
+
+    def open_shared(self):
+        path, _ = QFileDialog.getOpenFileName(self, '공유 파일 열기', '', '공유 연결 (*.mobaquick.zip *.zip)')
+        if path:
+            self.perform(lambda: self.bind_shared(path))
+
+    def create_shared(self):
+        path, _ = QFileDialog.getSaveFileName(self, '새 공유 파일', 'Connections.mobaquick.zip', '공유 연결 (*.mobaquick.zip)')
+        if path:
+            self.perform(lambda: self.bind_shared(path, create=True))
+
+    def change_shared_keys(self, checked):
+        if checked:
+            text = '이 연결에서 사용하는 키를 공유 파일에 포함할까요? ZIP은 암호화되지 않습니다.'
+        else:
+            text = '공유 파일에서 키를 제외할까요? 이 PC의 키 파일은 유지됩니다.'
+        if QMessageBox.question(self, '공유 키', text, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            self.shared_keys.setChecked(not checked)
+            return
+        self.workspace.include_keys = checked
+        self.shared_error = ''
+        self.save_shared(manual=True)
+
+    def unlink_shared(self):
+        def action():
+            if self.registration_thread is not None:
+                raise ValueError('MobaXterm 반영이 끝난 뒤 연결을 해제하세요.')
+            self.retain_shared_draft()
+            if self.workspace and self.workspace.path:
+                if QMessageBox.question(self, '연결 해제', '공유 파일 연결을 해제할까요? 파일과 현재 입력은 유지됩니다.',
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                    return
+                self.workspace.cache.rename(self.store.root / ('shared-detached-' + __import__('uuid').uuid4().hex + '.json'))
+            self.workspace = shared_file.Workspace(self.store)
+            self.shared_error = ''
+            self.shared_keys.setChecked(False)
+            self.refresh_shared_status()
+        self.perform(action)
+
+    def poll_shared(self):
+        if not self.workspace or not self.workspace.path or self.registration_thread is not None:
+            return
+        # Do not commit or replace the user's active cell from a timer.
+        if self.grid.state() == QAbstractItemView.State.EditingState or self.grid.drag_seed:
+            return
+        if QApplication.activeModalWidget() is not None:
+            return
+        if self.shared_error and self.grid.rows() == self.shared_error_snapshot:
+            self.perform(self.retain_shared_draft)
+            return
+        self.save_shared()
+
+    def save_shared(self, *, manual=False):
+        if not self.workspace or not self.workspace.path:
+            return False
+        if self.registration_thread is not None:
+            return False
+        choices, accept_keys, allow_empty, reviewed_hash = {}, False, False, None
+        if manual:
+            self.grid.commit_editor()
+        snapshot = self.grid.rows()
+        try:
+            if manual and self.workspace.base and not shared_file.clean(snapshot):
+                allow_empty = QMessageBox.question(self, '모든 연결 삭제', '공유 파일의 모든 연결을 삭제할까요?',
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
+                if not allow_empty:
+                    return False
+            while True:
+                try:
+                    rows = self.workspace.sync(snapshot, choices=choices, accept_keys=accept_keys,
+                                               allow_empty=allow_empty, reviewed_hash=reviewed_hash)
+                    break
+                except shared_file.KeyReview as exc:
+                    if not manual or QMessageBox.question(self, '공유 키 확인', str(exc) + '\n키를 이 PC에 가져오고 공유할까요?',
+                            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                            QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                        raise
+                    accept_keys = True
+                    reviewed_hash = exc.document_hash
+                    self.workspace.include_keys = True
+                    self.shared_keys.setChecked(True)
+                except shared_file.MergeConflict as exc:
+                    if not manual:
+                        raise
+                    for conflict in exc.conflicts:
+                        dialog = QMessageBox(self)
+                        dialog.setWindowTitle('연결 변경 비교')
+                        dialog.setText(conflict.key[1] + ' — 사용할 변경을 선택하세요.')
+                        def describe(row):
+                            return '삭제됨' if row is None else '\n'.join(core.HEADERS[core.FIELDS.index(f)] + ': ' + row[f] for f in core.FIELDS)
+                        dialog.setDetailedText('이 PC\n' + describe(conflict.local) + '\n\n공유 파일\n' + describe(conflict.remote))
+                        own = dialog.addButton('이 PC 변경', QMessageBox.ButtonRole.AcceptRole)
+                        remote = dialog.addButton('공유 파일 변경', QMessageBox.ButtonRole.ActionRole)
+                        dialog.addButton(QMessageBox.StandardButton.Cancel)
+                        dialog.exec()
+                        if dialog.clickedButton() not in (own, remote):
+                            return False
+                        choices[conflict.key] = 'local' if dialog.clickedButton() == own else 'remote'
+                    reviewed_hash = exc.document_hash
+            # Preserve empty templates and avoid resetting focus/selection when unchanged.
+            templates = [r for r in snapshot if not r.get('host') and not r.get('name')]
+            if rows != shared_file.clean(snapshot):
+                self.grid.set_rows(rows + templates or [core.new_row(self.store.profile)])
+                self.key_library.changed.emit()
+            self.shared_error = ''
+            self.refresh_shared_status('저장됨')
+            if manual:
+                self.set_status('공유 파일에 저장했습니다.')
+            return True
+        except (OSError, ValueError) as exc:
+            self.shared_error = str(exc)
+            self.shared_error_snapshot = copy.deepcopy(snapshot)
+            self.refresh_shared_status('확인 필요')
+            self.set_status(str(exc), True)
+            return False
+
     def export_current_package(self):
         def action():
             self.grid.commit_editor()
@@ -1161,6 +1373,9 @@ class MainWindow(QMainWindow):
             self.set_status(f"연결 {result['connections']}개와 키 {result['keys']}개를 내보냈습니다.")
 
     def import_package(self):
+        if self.workspace and self.workspace.path:
+            self.open_shared()
+            return
         if self.registration_thread is not None:
             self.set_status("세션 추가가 끝난 뒤 가져오세요.")
             return
@@ -1347,8 +1562,15 @@ class MainWindow(QMainWindow):
         if self.registration_thread is not None:
             self.set_status("세션 추가가 진행 중입니다.")
             return
+        bound = bool(self.workspace and self.workspace.path)
+        if not bound and not self.dry_run:
+            raise ValueError('공유 파일을 열거나 새로 만든 뒤 MobaXterm에 반영하세요.')
         if self.dry_run:
-            self.store.add(rows)
+            if bound:
+                self.workspace.applied = copy.deepcopy(rows)
+                self.workspace.remember(self.grid.rows())
+            elif rows:
+                self.store.add(rows)
             self.set_status(f"{len(rows)}개 세션을 추가했습니다.")
             return
         preferred = getattr(self.hotkey, "last_moba_pid", None)
@@ -1357,12 +1579,18 @@ class MainWindow(QMainWindow):
         existing = {(c["folder"].casefold(), c["name"].casefold()): c for c in self.store.state["connections"]}
         for row in rows:
             old = existing.get((row["folder"].casefold(), row["name"].casefold()))
-            if old and old != row:
+            if old and old != row and not bound:
                 raise ValueError(f"{row['name']}: 같은 이름의 등록 기록이 있습니다.")
         self.bulk_action.setEnabled(False)
         self.set_status("기존 MobaXterm에 추가합니다.")
         thread = QThread(self)
-        worker = RegistrationWorker(target, rows, self.store.root)
+        managed = None
+        if bound:
+            saved_target = self.workspace.applied_target
+            same_target = saved_target and all(core.key_identity(saved_target[k]) == core.key_identity(target.to_dict()[k])
+                                               for k in ('ini', 'session_file'))
+            managed = copy.deepcopy(self.workspace.applied) if same_target else []
+        worker = RegistrationWorker(target, rows, self.store.root, managed)
         worker.moveToThread(thread)
         self.registration_thread, self.registration_worker = thread, worker
         self.registration_rows = copy.deepcopy(rows)
@@ -1378,7 +1606,15 @@ class MainWindow(QMainWindow):
     def registration_finished(self, result):
         try:
             self.store.state["moba_target"] = result["target"]
-            self.store.add(self.registration_rows)
+            if self.workspace and self.workspace.path:
+                self.workspace.applied = copy.deepcopy(self.registration_rows)
+                self.workspace.applied_target = result['target']
+                self.store.state.setdefault('shared_applied', {})[core.key_identity(self.workspace.path)] = {
+                    'target': result['target'], 'rows': copy.deepcopy(self.registration_rows)}
+                self.workspace.remember(self.grid.rows())
+                self.store.save()
+            else:
+                self.store.add(self.registration_rows)
             self.set_status(f"기존 MobaXterm에 {len(self.registration_rows)}개 세션을 반영했습니다.")
         except (ValueError, OSError) as exc:
             self.set_status("MobaXterm 반영 완료. 도구 기록 저장 실패: " + str(exc), True)
@@ -1400,7 +1636,22 @@ class MainWindow(QMainWindow):
     def register_bulk(self):
         def action():
             self.grid.commit_editor()
-            rows = core.validate_batch(self.grid.rows(), check_keys=True)
+            if self.workspace and self.workspace.path and not self.save_shared(manual=True):
+                return
+            if self.workspace and self.workspace.path:
+                rows = shared_file.clean(self.grid.rows())
+                if rows:
+                    rows = core.validate_batch(rows, check_keys=True)
+                if not rows and not self.workspace.applied:
+                    raise ValueError('공유 파일에 연결을 추가하세요.')
+                if self.workspace.applied and rows != self.workspace.applied and not self.dry_run:
+                    if QMessageBox.question(self, 'MobaXterm 반영',
+                            '이 공유 파일에서 이전에 반영한 연결의 수정·삭제도 적용할까요? 다른 세션은 유지됩니다.',
+                            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                            QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                        return
+            else:
+                rows = core.validate_batch(self.grid.rows(), check_keys=True)
             self.start_registration(rows)
         self.perform(action)
 
@@ -1485,6 +1736,8 @@ class MainWindow(QMainWindow):
         if self.registration_thread is not None:
             self.set_status("세션 추가가 끝난 뒤 종료해주세요.")
             return
+        if not self.perform(self.retain_shared_draft):
+            return
         self.quitting = True
         if self.hotkey:
             self.hotkey.stop()
@@ -1501,6 +1754,9 @@ class MainWindow(QMainWindow):
             self.hide()
             event.ignore()
         else:
+            if not self.perform(self.retain_shared_draft):
+                event.ignore()
+                return
             if self.hotkey:
                 self.hotkey.stop()
             event.accept()

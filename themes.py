@@ -71,7 +71,10 @@ def apply(app, stylesheet, theme='purple', custom='#a475fb'):
         palette.setColor(role, QColor(value))
     app.setProperty('mobaTheme', tokens)
     app.setPalette(palette)
-    app.setStyleSheet(stylesheet)
+    # Reopening a window inherits the current application style. Reapplying the
+    # identical sheet repolishes every widget (including deferred Qt editors).
+    if app.styleSheet() != stylesheet:
+        app.setStyleSheet(stylesheet)
     return tokens
 
 

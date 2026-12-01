@@ -1,0 +1,39 @@
+name: Windows package
+on:
+  push:
+    branches: [codex/shared-file-workspace]
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: python -m pip install -r requirements.txt pyinstaller==6.22.3
+      - run: python -m unittest discover -s tests -v
+      - run: python build.py
+      - run: python build_installer.py
+      - run: python qa_render.py qa/screens
+      - run: python qa_shared.py qa/shared
+      - name: Verify packaged application and installer
+        run: python verify_package.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-package
+          path: |
+            dist/installer/
+            qa/
+          retention-days: 7
+      - name: Publish tagged release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $version = python -c "import core;print(core.VERSION)"
+          if ($env:GITHUB_REF_NAME -ne "v$version") { throw 'Tag/version mismatch' }
+          gh release create $env:GITHUB_REF_NAME --verify-tag --title "Moba Quick Connect $version" --notes-file RELEASE.md --draft "dist/installer/$version/Install.cmd" "dist/installer/$version/Optional/Enable-Windows-Startup.cmd" "dist/installer/$version/Optional/Disable-Windows-Startup.cmd" "dist/installer/$version/_support/moba-quick-connect-v$version-payload.zip"
