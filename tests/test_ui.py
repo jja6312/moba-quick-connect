@@ -307,6 +307,7 @@ class InterfaceTests(unittest.TestCase):
         self.assertFalse(grid.isRowHidden(1))
 
     def test_async_registration_updates_ui_on_completion(self):
+        self.window.bind_shared(Path(self.tmp.name) / 'Connections.mobaquick.zip', create=True)
         self.window.dry_run = False
         self.window.grid.item(0, 1).setText("192.0.2.50")
         target = ui.integration.Target("MobaXterm.exe", "profile.ini", "sessions.mxtsessions")
@@ -318,11 +319,13 @@ class InterfaceTests(unittest.TestCase):
                 if self.window.registration_thread is None:
                     break
             self.assertIsNone(self.window.registration_thread)
-        self.assertEqual(self.store.state["connections"][0]["host"], "192.0.2.50")
+        self.assertEqual(self.window.workspace.applied[0]["host"], "192.0.2.50")
+        self.assertEqual(self.store.state['connections'], [])
         self.assertIn("기존 MobaXterm", self.window.status.text())
         self.assertTrue(self.window.bulk_action.isEnabled())
 
     def test_async_registration_failure_preserves_history(self):
+        self.window.bind_shared(Path(self.tmp.name) / 'Connections.mobaquick.zip', create=True)
         self.window.dry_run = False
         self.window.grid.item(0, 1).setText("192.0.2.51")
         target = ui.integration.Target("MobaXterm.exe", "profile.ini", "sessions.mxtsessions")

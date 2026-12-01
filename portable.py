@@ -92,8 +92,9 @@ def export_bundle(target, rows, favorites=(), *, overwrite=False):
     return {'connections': len(rows), 'keys': len(keys)}
 
 
-def read_bundle(path):
-    if Path(path).stat().st_size > TOTAL_LIMIT * 2:
+def read_bundle(path, *, allow_empty=False):
+    size = Path(path).stat().st_size if isinstance(path, (str, os.PathLike)) else len(path.getbuffer())
+    if size > TOTAL_LIMIT * 2:
         raise ValueError('가져오기 파일이 너무 큽니다.')
     try:
         with zipfile.ZipFile(path) as archive:
@@ -116,11 +117,13 @@ def read_bundle(path):
                 raise ValueError('지원하지 않는 연결 파일 형식입니다.')
             source = manifest['connections']
             metadata = manifest['keys']
-            if not isinstance(source, list) or not 1 <= len(source) <= 2000 or not all(isinstance(r, dict) for r in source):
+            if not isinstance(source, list) or not (0 if allow_empty else 1) <= len(source) <= 2000 or not all(isinstance(r, dict) for r in source):
                 raise ValueError('연결 목록은 1~2,000개여야 합니다.')
             if not isinstance(metadata, list) or len(metadata) > 4000:
                 raise ValueError('키 목록 형식이 올바르지 않습니다.')
-            rows = core.validate_batch(source)
+            if any(not isinstance(v, str) for row in source for k, v in row.items() if k in core.FIELDS):
+                raise ValueError('연결 필드는 문자열이어야 합니다.')
+            rows = core.validate_batch(source) if source else []
             if len(rows) != len(source):
                 raise ValueError('IP가 없는 연결이 들어 있습니다.')
             keys, names = {}, {}
@@ -172,7 +175,8 @@ def install_bundle(bundle, store):
         if not store.favorite_key(path):
             favorites.append({'name': bundle.names[name], 'path': path})
     try:
-        core.validate_batch(rows, check_keys=True)
+        if rows:
+            core.validate_batch(rows, check_keys=True)
         store._save_favorites(favorites)
     except Exception:
         if created and target.resolve().parent == imports.resolve():

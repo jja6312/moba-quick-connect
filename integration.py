@@ -139,6 +139,41 @@ def merge_bookmarks(raw, rows):
     return output, sum(len(v) for v in grouped.values())
 
 
+def reconcile_bookmarks(raw, rows, managed):
+    """Update/remove only unchanged records previously applied by this document."""
+    requested = {(r['folder'].casefold(), r['name'].casefold()): r for r in rows}
+    previous = {(r['folder'].casefold(), r['name'].casefold()): r for r in managed}
+    removals = []
+    seen = set()
+    for name, start, end in sections(raw):
+        if not re.fullmatch(r'Bookmarks(?:_\d+)?', name, re.I):
+            continue
+        folder = section_values(raw, name).get('SubRep', '').casefold()
+        at = start
+        for line in raw[start:end].splitlines(keepends=True):
+            if b'=#' in line:
+                title, record = line.rstrip(b'\r\n').split(b'=', 1)
+                key = (folder, decode(title).casefold())
+                if key in previous:
+                    if key in seen:
+                        raise ValueError('MobaXterm에 같은 이름의 세션이 여러 개 있습니다. 기존 세션을 보존했습니다.')
+                    seen.add(key)
+                    wanted = requested.get(key)
+                    if wanted and same_connection(record, wanted):
+                        pass
+                    elif same_connection(record, previous[key]):
+                        removals.append((at, at + len(line)))
+                    else:
+                        raise ValueError('MobaXterm에서도 연결이 변경되었습니다. 기존 세션을 보존했습니다: ' + decode(title))
+            at += len(line)
+    for start, end in sorted(removals, reverse=True):
+        raw = raw[:start] + raw[end:]
+    if not rows:
+        return raw, len(removals)
+    result, added = merge_bookmarks(raw, rows)
+    return result, added + len(removals)
+
+
 @dataclass
 class Target:
     exe: str
@@ -286,11 +321,12 @@ def restart(target):
         subprocess.Popen([target.exe, "-i", target.ini], shell=False, cwd=str(Path(target.exe).parent))
 
 
-def active_view_contains(target, rows):
+def active_view_contains(target, rows, managed=None):
     views = list(dict(shared_files(target.ini)).values()) if target.shared else [Path(target.ini)]
     for view in views:
         try:
-            if view.is_file() and merge_bookmarks(view.read_bytes(), rows)[1] == 0:
+            merger = merge_bookmarks if managed is None else lambda raw, requested: reconcile_bookmarks(raw, requested, managed)
+            if view.is_file() and merger(view.read_bytes(), rows)[1] == 0:
                 return True
         except ValueError:
             continue
@@ -341,17 +377,20 @@ def atomic_replace(path, before, after, backup_root):
     return str(backup)
 
 
-def register(target, rows, root, progress=lambda message: None, *, timeout=25):
-    rows = core.validate_batch(rows, check_keys=True)
+def register(target, rows, root, progress=lambda message: None, *, timeout=25, managed=None):
+    rows = core.validate_batch(rows, check_keys=True) if rows or managed is None else []
+    if managed is not None:
+        managed = core.validate_batch(managed) if managed else []
+    merger = (lambda raw, requested: reconcile_bookmarks(raw, requested, managed)) if managed is not None else merge_bookmarks
     source = Path(target.session_file)
     with registration_lock(root):
         # Detect conflicts before interrupting an existing window.
         if target.shared and section_values(source.read_bytes(), "SharedSettings").get("AllowedEditors", "") != "*":
             raise ValueError("공유 세션이 읽기 전용입니다. 기존 편집 허용 설정을 확인해주세요.")
         original = source.read_bytes()
-        _, requested_additions = merge_bookmarks(original, rows)
+        _, requested_additions = merger(original, rows)
         pids = matching_pids(target)
-        if not requested_additions and pids and active_view_contains(target, rows):
+        if not requested_additions and pids and active_view_contains(target, rows, managed):
             return {"added": 0, "requested": len(rows), "target": target.to_dict(), "backup": None,
                     "source_sha256": digest(original), "active_view_verified": True}
         pending = Path(target.pending) if target.pending else None
@@ -382,7 +421,7 @@ def register(target, rows, root, progress=lambda message: None, *, timeout=25):
                 raise ValueError("MobaXterm이 다시 실행됐습니다. 실행 중 설정은 변경하지 않았습니다.")
             progress("기존 세션에 추가합니다.")
             before = source.read_bytes()
-            after, count = merge_bookmarks(before, rows)
+            after, count = merger(before, rows)
             backup = atomic_replace(source, before, after, Path(root) / "backups") if after != before else None
             restart(target)
             deadline = time.monotonic() + 20
@@ -391,7 +430,7 @@ def register(target, rows, root, progress=lambda message: None, *, timeout=25):
             if not matching_pids(target):
                 raise ValueError("세션은 저장됐으나 기존 MobaXterm의 재실행을 확인하지 못했습니다.")
             # Prove the refreshed active shared view contains the requested records.
-            if not active_view_contains(target, rows):
+            if not active_view_contains(target, rows, managed):
                 raise ValueError("세션은 저장됐으나 현재 MobaXterm 목록의 반영을 확인하지 못했습니다.")
             return {"added": count, "requested": len(rows), "target": target.to_dict(), "backup": backup,
                     "source_sha256": digest(after), "active_view_verified": True}
