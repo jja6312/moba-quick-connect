@@ -1607,6 +1607,8 @@ class MainWindow(QMainWindow):
             if self.workspace and self.workspace.path:
                 self.workspace.applied = copy.deepcopy(self.registration_rows)
                 self.workspace.applied_target = result['target']
+                self.store.state.setdefault('shared_applied', {})[core.key_identity(self.workspace.path)] = {
+                    'target': result['target'], 'rows': copy.deepcopy(self.registration_rows)}
                 self.workspace.remember(self.grid.rows())
                 self.store.save()
             else:

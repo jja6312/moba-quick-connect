@@ -195,6 +195,9 @@ class Workspace:
         self.path, self.base = path, copy.deepcopy(bundle.rows)
         self.include_keys, self.applied = bool(bundle.keys), []
         self.applied_target = None
+        history = self.store.state.get('shared_applied', {}).get(core.key_identity(path), {})
+        self.applied = copy.deepcopy(history.get('rows', []))
+        self.applied_target = history.get('target')
         try:
             self.remember(rows)
         except Exception:
