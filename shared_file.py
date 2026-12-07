@@ -166,6 +166,7 @@ class Workspace:
         self.include_keys = False
         self.applied = []  # Only this document's explicitly registered Moba rows.
         self.applied_target = None
+        self.private_keys = []
         if restore and self.cache.exists():
             try:
                 saved = json.loads(self.cache.read_text(encoding='utf-8'))
@@ -175,6 +176,7 @@ class Workspace:
                 self.include_keys = saved['include_keys']
                 self.applied = saved.get('applied', [])
                 self.applied_target = saved.get('applied_target')
+                self.private_keys = saved.get('private_keys', [])
             except (ValueError, TypeError, KeyError):
                 raise ValueError('공유 파일 작업 기록을 읽지 못했습니다. 기존 기록은 보존했습니다.') from None
 
@@ -183,7 +185,7 @@ class Workspace:
             return
         state = {'path': str(self.path), 'base': self.base, 'draft': rows,
                  'include_keys': self.include_keys, 'applied': self.applied,
-                 'applied_target': self.applied_target}
+                 'applied_target': self.applied_target, 'private_keys': self.private_keys}
         self.store._atomic(self.cache, json.dumps(state, ensure_ascii=False, indent=2).encode('utf-8'))
         self.draft = copy.deepcopy(rows)
 
@@ -193,17 +195,18 @@ class Workspace:
         if bundle.keys and not accept_keys:
             raise KeyReview(f'키 {len(bundle.keys)}개가 포함되어 있습니다. 이 PC에 가져올까요?')
         rows = portable.install_bundle(bundle, self.store)
-        previous = (self.path, self.base, self.draft, self.include_keys, self.applied, self.applied_target)
+        previous = (self.path, self.base, self.draft, self.include_keys, self.applied, self.applied_target, self.private_keys)
         self.path, self.base = path, copy.deepcopy(bundle.rows)
         self.include_keys, self.applied = bool(bundle.keys), []
         self.applied_target = None
+        self.private_keys = []
         history = self.store.state.get('shared_applied', {}).get(core.key_identity(path), {})
         self.applied = copy.deepcopy(history.get('rows', []))
         self.applied_target = history.get('target')
         try:
             self.remember(rows)
         except Exception:
-            self.path, self.base, self.draft, self.include_keys, self.applied, self.applied_target = previous
+            self.path, self.base, self.draft, self.include_keys, self.applied, self.applied_target, self.private_keys = previous
             raise
         return rows
 
@@ -223,7 +226,7 @@ class Workspace:
             for field in portable.KEY_FIELDS:
                 path = row[field]
                 item[field] = ''
-                if path and self.include_keys:
+                if path and self.include_keys and core.key_identity(path) not in self.private_keys:
                     data = portable._read_key(path)
                     name = 'keys/' + hashlib.sha256(data).hexdigest() + '.key'
                     keys[name] = data

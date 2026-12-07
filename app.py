@@ -24,6 +24,7 @@ import integration
 import portable
 import themes
 import shared_file
+import moba_import
 from windows import ScopedHotkey, discover_moba, reveal_window
 from key_picker import KeyLibrary, KeyPicker, FavoriteKeysDialog
 
@@ -1009,6 +1010,124 @@ class RegistrationWorker(QObject):
             self.failed.emit(str(exc))
 
 
+class MobaImportDialog(QDialog):
+    def __init__(self, parent, path=None, message=''):
+        super().__init__(parent)
+        self.snapshot = None
+        self.setWindowTitle('MobaXterm에서 가져오기')
+        self.resize(780, 500)
+        layout = QVBoxLayout(self)
+        source = QHBoxLayout()
+        self.source = QLineEdit()
+        self.source.setReadOnly(True)
+        self.source.setPlaceholderText('MobaXterm.ini 또는 .mxtsessions 파일 선택')
+        self.source.setAccessibleName('Moba 가져오기 원본 파일')
+        source.addWidget(self.source, 1)
+        source.addWidget(button('파일 선택', self.browse))
+        layout.addLayout(source)
+        self.summary = label(message, 'muted')
+        self.summary.setWordWrap(True)
+        layout.addWidget(self.summary)
+        self.preview = QTableWidget(0, 7)
+        self.preview.setHorizontalHeaderLabels(['연결 이름', 'IP', '방식', '사용자', '포트', '키 파일명', '폴더'])
+        self.preview.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.preview.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.preview.horizontalHeader().setStretchLastSection(True)
+        for i, width in enumerate((140, 130, 55, 90, 55, 140, 100)):
+            self.preview.setColumnWidth(i, width)
+        layout.addWidget(self.preview, 1)
+        modes = QHBoxLayout()
+        modes.addWidget(label('가져오기 방식'))
+        self.mode = QComboBox()
+        self.mode.addItem('없는 것만 가져오기', 'missing')
+        self.mode.addItem('현재 목록 덮어쓰기', 'replace')
+        modes.addWidget(self.mode, 1)
+        layout.addLayout(modes)
+        layout.addWidget(label('중복 확인: 같은 IP + 같은 키 파일명. MobaXterm 원본은 유지됩니다.', 'muted'))
+        actions = QHBoxLayout()
+        actions.addStretch(1)
+        actions.addWidget(button('취소', self.reject))
+        self.confirm = button('가져오기', self.accept, 'primary')
+        self.confirm.setEnabled(False)
+        actions.addWidget(self.confirm)
+        layout.addLayout(actions)
+        if path:
+            self.load(path)
+
+    def load(self, path):
+        self.snapshot = None
+        self.confirm.setEnabled(False)
+        self.preview.setRowCount(0)
+        self.source.setText(str(path))
+        try:
+            candidate = moba_import.read_snapshot(path)
+        except (ValueError, OSError) as exc:
+            self.summary.setText(str(exc))
+            return
+        self.snapshot = candidate
+        self.summary.setText(f'SSH/RDP {len(candidate.rows)}개 · 원본 파일 {len(candidate.sources)}개' +
+                             (f' · 다른 방식 {candidate.skipped}개 제외' if candidate.skipped else ''))
+        self.preview.setRowCount(len(candidate.rows))
+        for i, row in enumerate(candidate.rows):
+            values = [row[f] for f in ('name', 'host', 'protocol', 'user', 'port')]
+            values += [moba_import.key_filename(row) or '없음', row['folder']]
+            for j, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setToolTip(row['key_path'] if j == 5 else value)
+                self.preview.setItem(i, j, item)
+        self.confirm.setEnabled(True)
+
+    def browse(self):
+        path, _ = QFileDialog.getOpenFileName(self, 'Moba 세션 파일 선택', '',
+                                             'Moba 세션 (*.ini *.mxtsessions);;모든 파일 (*)')
+        if path:
+            self.load(path)
+
+
+class MobaConflictDialog(QDialog):
+    def __init__(self, incoming, matches, parent=None):
+        super().__init__(parent)
+        self.decision = ('cancel', None)
+        self.setWindowTitle('겹치는 연결 확인')
+        self.resize(760, 510)
+        layout = QVBoxLayout(self)
+        endpoint = any(moba_import.same_endpoint(incoming, row) for _, row in matches)
+        layout.addWidget(label('같은 IP와 키 파일명이 있습니다.' if endpoint else '같은 폴더에 같은 연결 이름이 있습니다.'))
+        self.existing = QComboBox()
+        self.existing.setAccessibleName('비교할 기존 연결')
+        for index, row in matches:
+            self.existing.addItem(f"{row['folder']} / {row['name']} · {row['protocol']}:{row['port']}", index)
+        layout.addWidget(self.existing)
+        table = QTableWidget(len(core.FIELDS), 3)
+        table.setHorizontalHeaderLabels(['항목', '기존 연결', 'Moba에서 가져온 연결'])
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setColumnWidth(0, 115)
+        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        def refresh():
+            old = dict(matches)[self.existing.currentData()]
+            for i, f in enumerate(core.FIELDS):
+                for j, value in enumerate((core.HEADERS[i], old[f] or '없음', incoming[f] or '없음')):
+                    item = QTableWidgetItem(value)
+                    item.setToolTip(value)
+                    if j and old[f] != incoming[f]:
+                        item.setBackground(themes.color(self, '#493367'))
+                    table.setItem(i, j, item)
+        self.existing.currentIndexChanged.connect(refresh)
+        refresh()
+        layout.addWidget(table, 1)
+        layout.addWidget(label('둘 다 유지하면 같은 이름에만 (Moba 2)처럼 번호를 붙입니다.', 'muted'))
+        actions = QHBoxLayout()
+        def choose(action):
+            self.decision = action, self.existing.currentData()
+            self.accept()
+        for title, action in (('기존 유지', 'keep'), ('Moba 정보 사용', 'replace'), ('둘 다 유지', 'both')):
+            actions.addWidget(button(title, lambda checked=False, a=action: choose(a)))
+        actions.addStretch(1)
+        actions.addWidget(button('전체 취소', self.reject))
+        layout.addLayout(actions)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, store, *, dry_run=False, no_tray=False):
         super().__init__()
@@ -1017,6 +1136,7 @@ class MainWindow(QMainWindow):
         self.quitting = False
         self.hotkey = None
         self.registration_thread = None
+        self.moba_reviewing = False
         self.workspace = None
         self.shared_error = ''
         self.shared_error_snapshot = None
@@ -1064,6 +1184,7 @@ class MainWindow(QMainWindow):
         menu.addAction("공유 파일 저장", lambda: self.save_shared(manual=True))
         menu.addAction("공유 파일 연결 해제", self.unlink_shared)
         menu.addSeparator()
+        menu.addAction('MobaXterm에서 가져오기', self.import_moba)
         menu.addAction("연결 가져오기", self.import_package)
         menu.addAction("입력한 연결 내보내기 (키 포함)", self.export_current_package)
         menu.addAction("등록 기록 내보내기 (키 포함)", lambda: self.perform(lambda: self.export_package_rows(self.store.state["connections"])))
@@ -1167,6 +1288,7 @@ class MainWindow(QMainWindow):
         outer.addLayout(hints)
         actions = QHBoxLayout()
         actions.addWidget(button("CSV 불러오기", self.import_csv))
+        actions.addWidget(button('Moba에서 가져오기', self.import_moba))
         actions.addWidget(button("가져오기", self.import_package))
         export = button("내보내기 (키 포함)", self.export_current_package)
         export.setToolTip("연결의 키 파일을 ZIP에 포함합니다. 내보낸 파일은 암호화되지 않습니다.")
@@ -1260,6 +1382,8 @@ class MainWindow(QMainWindow):
             self.shared_keys.setChecked(not checked)
             return
         self.workspace.include_keys = checked
+        if checked:
+            self.workspace.private_keys = []
         self.shared_error = ''
         self.save_shared(manual=True)
 
@@ -1281,7 +1405,7 @@ class MainWindow(QMainWindow):
         self.perform(action)
 
     def poll_shared(self):
-        if not self.workspace or not self.workspace.path or self.registration_thread is not None:
+        if not self.workspace or not self.workspace.path or self.registration_thread is not None or self.moba_reviewing:
             return
         # Do not commit or replace the user's active cell from a timer.
         if self.grid.state() == QAbstractItemView.State.EditingState or self.grid.drag_seed:
@@ -1293,12 +1417,12 @@ class MainWindow(QMainWindow):
             return
         self.save_shared()
 
-    def save_shared(self, *, manual=False):
+    def save_shared(self, *, manual=False, expected_hash=None):
         if not self.workspace or not self.workspace.path:
             return False
         if self.registration_thread is not None:
             return False
-        choices, accept_keys, allow_empty, reviewed_hash = {}, False, False, None
+        choices, accept_keys, allow_empty, reviewed_hash = {}, False, False, expected_hash
         if manual:
             self.grid.commit_editor()
         snapshot = self.grid.rows()
@@ -1397,6 +1521,81 @@ class MainWindow(QMainWindow):
             self.select_page(0)
             self.set_status(f"연결 {len(rows)}개를 가져왔습니다. 확인 후 일괄 추가하세요.")
         self.perform(action)
+
+    def choose_moba_conflict(self, incoming, matches):
+        dialog = MobaConflictDialog(incoming, matches, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            return dialog.decision
+        return 'cancel', None
+
+    def import_moba(self):
+        if not self.workspace or not self.workspace.path:
+            self.set_status('공유 파일을 열거나 새로 만든 뒤 Moba 세션을 가져오세요.', True)
+            return
+        if self.registration_thread is not None:
+            self.set_status('MobaXterm 반영이 끝난 뒤 가져오세요.', True)
+            return
+        self.moba_reviewing = True
+        try:
+            self.grid.commit_editor()
+            original = __import__('hashlib').sha256(shared_file.read(self.workspace.path)[0]).hexdigest()
+            path, message = None, ''
+            try:
+                path = integration.find_import_ini(self.store.state['moba_exe'], self.store.state.get('moba_target'),
+                                                    getattr(self.hotkey, 'last_moba_pid', None))
+            except (ValueError, OSError) as exc:
+                message = str(exc)
+            dialog = MobaImportDialog(self, path, message)
+            if dialog.exec() == QDialog.DialogCode.Accepted and dialog.snapshot:
+                self.apply_moba_import(dialog.snapshot, dialog.mode.currentData(), original)
+        except (ValueError, OSError) as exc:
+            self.set_status(str(exc), True)
+        finally:
+            self.moba_reviewing = False
+
+    def apply_moba_import(self, snapshot, mode, document_hash):
+        snapshot.verify()
+        before = self.grid.rows()
+        try:
+            result = moba_import.plan_import(shared_file.clean(before) if mode == 'missing' else [],
+                                            snapshot.rows, mode, self.choose_moba_conflict)
+        except moba_import.ImportCancelled:
+            return False
+        title = '현재 목록 덮어쓰기' if mode == 'replace' else '없는 연결 가져오기'
+        text = f'공유 파일의 연결 목록을 {len(result)}개로 저장할까요?'
+        if mode == 'replace':
+            text += '\n현재 목록을 Moba에서 가져온 목록으로 바꿉니다.'
+        if snapshot.skipped:
+            text += f'\nSSH/RDP 이외의 방식 {snapshot.skipped}개는 제외합니다.'
+        if QMessageBox.question(self, title, text, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return False
+        private_keys = list(self.workspace.private_keys)
+        if self.workspace.include_keys:
+            # Reading a connection is not consent to publish its private key.
+            consented = {core.key_identity(r[f]) for r in self.workspace.draft for f in portable.KEY_FIELDS
+                         if r.get(f) and core.key_identity(r[f]) not in private_keys}
+            new_keys = {core.key_identity(r[f]) for r in result for f in portable.KEY_FIELDS
+                        if r[f] and core.key_identity(r[f]) not in consented}
+            if new_keys and QMessageBox.question(self, '가져오는 키 공유',
+                    '가져온 연결의 새 키도 공유 파일에 포함할까요?\n아니요를 선택하면 해당 키 경로는 이 PC에만 보관합니다.',
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No) == QMessageBox.StandardButton.No:
+                private_keys = list(set(private_keys) | new_keys)
+            else:
+                private_keys = [p for p in private_keys if p not in new_keys]
+        snapshot.verify()
+        if __import__('hashlib').sha256(shared_file.read(self.workspace.path)[0]).hexdigest() != document_hash:
+            raise ValueError('비교 중 공유 파일이 변경됐습니다. 현재 입력을 보존했습니다. 다시 가져오세요.')
+        self.store._atomic(self.store.root / 'moba-import-previous.json',
+                           __import__('json').dumps(before, ensure_ascii=False, indent=2).encode('utf-8'))
+        self.workspace.private_keys = private_keys
+        self.grid.remember()
+        self.grid.set_rows(result)
+        if not self.save_shared(manual=True, expected_hash=document_hash):
+            return False
+        self.set_status(f'Moba 세션 가져오기 완료 · 현재 연결 {len(result)}개')
+        return True
 
     def make_settings(self):
         page = QWidget()
