@@ -1,7 +1,7 @@
 name: Windows package
 on:
   push:
-    branches: [codex/shared-file-workspace]
+    branches: ['codex/**']
     tags: ['v*']
 permissions:
   contents: write
@@ -19,6 +19,7 @@ jobs:
       - run: python build_installer.py
       - run: python qa_render.py qa/screens
       - run: python qa_shared.py qa/shared
+      - run: python qa_moba_import.py qa/moba-import
       - name: Verify packaged application and installer
         run: python verify_package.py
       - uses: actions/upload-artifact@v4

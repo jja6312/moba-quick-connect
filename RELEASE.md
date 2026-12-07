@@ -1,9 +1,10 @@
-Moba Quick Connect now manages a shared `.mobaquick.zip` file, using the same format as FoldTerm.
+Import saved sessions from the current MobaXterm profile into the shared connection file.
 
-- Open or create a shared file and restore it on the next launch.
-- Save connection additions, edits and deletions automatically when input is valid; Ctrl+S saves explicitly.
-- Merge independent device edits and review conflicting changes before saving.
-- Keep device key paths private by default; sharing key files requires confirmation.
-- Apply updates and deletions to MobaXterm explicitly, limited to sessions previously applied by this document. Preserve other sessions and stop on external edits.
+- Preview personal SSH/RDP sessions and configured local shared session files, or select an INI/session file manually.
+- Choose **Overwrite current list** or **Import missing connections only**.
+- When both the IP and key filename match, choose **Keep existing**, **Use Moba information**, or **Keep both**. The key directory does not affect that comparison.
+- Review name collisions separately; keeping both adds a suffix only when needed. Cancelling leaves the original list intact.
+- Verify source/shared file snapshots before applying and retain the previous input for recovery.
+- Importing connection paths never authorizes new key uploads; key sharing requires a separate choice.
 
-Place the file in a folder synchronized by your existing file service and open that same file in FoldTerm. Local file verification does not prove cloud upload or arrival on another device. Existing manual/paused sync settings are unchanged.
+MobaXterm source files remain unchanged. Import does not close MobaXterm, connect to servers, or publish sessions back to it automatically. The shared document remains compatible with FoldTerm.

@@ -286,6 +286,31 @@ def matching_pids(target):
             and os.path.normcase(ini) == os.path.normcase(target.ini)]
 
 
+def find_import_ini(exe='', remembered=None, preferred_pid=None):
+    """Read-side discovery: multiple shared views and live publishers are valid."""
+    candidates = [c for c in running_moba() if not Path(c[2]).is_relative_to(core.local_root() / 'launches')]
+    if preferred_pid:
+        chosen = [c for c in candidates if c[0] == preferred_pid]
+        if chosen:
+            return Path(chosen[0][2])
+    if exe:
+        selected = [c for c in candidates if core.key_identity(c[1]) == core.key_identity(exe)]
+        if selected:
+            candidates = selected
+    contexts = {core.key_identity(c[2]): c[2] for c in candidates}
+    if len(contexts) == 1:
+        return Path(next(iter(contexts.values())))
+    if len(contexts) > 1:
+        raise ValueError('여러 MobaXterm 설정이 열려 있습니다. 가져올 설정 파일을 직접 선택하세요.')
+    if remembered and Path(remembered.get('ini', '')).is_file():
+        return Path(remembered['ini'])
+    if exe:
+        ini = Path(process_ini(exe, []))
+        if ini.is_file():
+            return ini
+    raise ValueError('MobaXterm을 실행하거나 가져올 설정 파일을 직접 선택하세요.')
+
+
 def request_normal_close(pids):
     """Application feature: WM_CLOSE only. Never terminate a MobaXterm process."""
     if not pids or os.name != "nt":
