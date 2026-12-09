@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: ['codex/**']
-    paths: ['integration.py', 'session_state.py', 'qa_moba_activation.py', '.github/workflows/native-activation.yml']
+    paths: ['integration.py', 'session_state.py', 'qa_moba_activation.py', 'qa_moba_command_matrix.py', '.github/workflows/native-activation.yml']
 permissions:
   contents: read
 jobs:
@@ -25,12 +25,12 @@ jobs:
           Invoke-WebRequest 'https://download.mobatek.net/2662026100713843/MobaXterm_Portable_v26.6.zip' -OutFile "$nativeDir/moba.zip" -TimeoutSec 90
           Expand-Archive "$nativeDir/moba.zip" "$nativeDir/app"
           $mobaExe = (Get-ChildItem "$nativeDir/app" -Filter 'MobaXterm*.exe' -Recurse | Select-Object -First 1).FullName
-          python qa_moba_activation.py --exe $mobaExe --output qa/native-activation.json --execute
+          python qa_moba_command_matrix.py --exe $mobaExe
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: native-activation
           path: |
-            qa/native-activation.json
+            qa/command-matrix.json
             qa/native-diagnostics/
           retention-days: 7
