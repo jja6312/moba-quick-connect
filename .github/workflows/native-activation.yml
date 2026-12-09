@@ -36,5 +36,6 @@ jobs:
           path: |
             qa/native-activation.json
             qa/shared-schema.json
+            qa/shared-*.png
             qa/native-diagnostics/
           retention-days: 7

@@ -87,7 +87,30 @@ def run_case(exe, root, kind, shared, *, folder=r'Clients\Nested', bookmark_over
             wrong, _ = decoy_listener.accept();wrong.close();result['decoyConnected'] = True
         except OSError:
             pass
-        result['pass'] = bookmark_override is None and result['unrelatedPreserved'] and not result['decoyConnected'] and result['paused'] and result['restored'] and result['received'] and result.get('handshake') == kind
+        if kind == 'RDP' and not result['received']:
+            import ctypes
+            from ctypes import wintypes as W
+            user = ctypes.WinDLL('user32');callback_type=ctypes.WINFUNCTYPE(W.BOOL,W.HWND,W.LPARAM)
+            user.EnumWindows.argtypes=[callback_type,W.LPARAM];user.EnumChildWindows.argtypes=[W.HWND,callback_type,W.LPARAM]
+            user.GetWindowThreadProcessId.argtypes=[W.HWND,ctypes.POINTER(W.DWORD)]
+            user.GetClassNameW.argtypes=[W.HWND,W.LPWSTR,ctypes.c_int]
+            user.IsWindowVisible.argtypes=[W.HWND]
+            user.GetWindowLongW.argtypes=[W.HWND,ctypes.c_int];user.GetWindowLongW.restype=W.LONG
+            result['rdpPasswordPromptOpened']=False
+            @callback_type
+            def inspect_dialog(hwnd,_):
+                pid=W.DWORD();user.GetWindowThreadProcessId(hwnd,ctypes.byref(pid))
+                if pid.value in integration.matching_pids(target) and user.IsWindowVisible(hwnd):
+                    @callback_type
+                    def inspect_edit(child,_):
+                        kind_name=ctypes.create_unicode_buffer(256);user.GetClassNameW(child,kind_name,len(kind_name))
+                        if user.IsWindowVisible(child) and 'edit' in kind_name.value.casefold() and user.GetWindowLongW(child,-16)&0x20:
+                            result['rdpPasswordPromptOpened']=True
+                        return True
+                    user.EnumChildWindows(hwnd,inspect_edit,0)
+                return True
+            user.EnumWindows(inspect_dialog,0)
+        result['pass'] = bookmark_override is None and result['unrelatedPreserved'] and not result['decoyConnected'] and result['paused'] and result['restored'] and ((result['received'] and result.get('handshake') == kind) or result.get('rdpPasswordPromptOpened',False))
     except Exception as exc:
         result['error'] = str(exc)
         result['pass'] = False

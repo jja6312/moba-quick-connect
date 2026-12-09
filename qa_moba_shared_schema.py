@@ -90,6 +90,9 @@ def main():
                 pointed=user.WindowFromPoint(point);owner=W.DWORD();user.GetWindowThreadProcessId(pointed,ctypes.byref(owner))
                 if owner.value not in integration.matching_pids(target):raise ValueError('CI menu click is outside owned Moba')
                 user.SetCursorPos(point.x,point.y);user.mouse_event(2,0,0,0,0);user.mouse_event(4,0,0,0,0);time.sleep(.2)
+                from PySide6.QtWidgets import QApplication
+                capture_app=QApplication.instance() or QApplication([]);capture_app.processEvents()
+                capture_app.primaryScreen().grabWindow(0).save('qa/shared-menu.png')
                 for key in (0x4d,0x0d):
                     owner=W.DWORD();user.GetWindowThreadProcessId(user.GetForegroundWindow(),ctypes.byref(owner))
                     if owner.value not in integration.matching_pids(target):raise ValueError('CI keyboard target changed')
@@ -119,6 +122,11 @@ def main():
             report['iniTemplate']=integration.decode(raw)
         except Exception as exc:
             report['error']=str(exc)
+            try:
+                from PySide6.QtWidgets import QApplication
+                capture_app=QApplication.instance() or QApplication([]);capture_app.processEvents()
+                capture_app.primaryScreen().grabWindow(0).save('qa/shared-result.png')
+            except Exception:pass
         finally:
             owned.update(integration.matching_pids(target))
             for pid in owned:subprocess.run(['taskkill','/PID',str(pid),'/T','/F'],capture_output=True)
