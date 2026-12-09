@@ -67,13 +67,13 @@ class SessionInterfaceTests(unittest.TestCase):
             restored.quitting = True
             restored.close()
 
-    def test_all_paused_bulk_has_clear_feedback_and_does_not_register(self):
+    def test_all_paused_bulk_still_verifies_the_native_list(self):
         session_state.save_disabled(self.store, self.window.workspace.path,
                                     {session_state.identity(r) for r in self.window.grid.rows()})
         with patch.object(self.window, 'start_registration') as start:
             self.window.register_bulk()
-            start.assert_not_called()
-        self.assertIn('모든 연결이 비활성', self.window.status.text())
+            start.assert_called_once()
+            self.assertEqual(start.call_args.args[0],[])
 
     def test_local_rename_stays_paused(self):
         self.window.change_sessions(enable=False)
@@ -244,3 +244,24 @@ class SessionInterfaceTests(unittest.TestCase):
             review.assert_called_once();close.assert_not_called()
         self.assertEqual(ini.read_bytes(),before)
         self.assertIsNone(self.window.registration_thread)
+
+    def test_bulk_removes_native_sessions_readded_after_local_state_became_inactive(self):
+        self.window.shared_timer.stop()
+        rows=self.window.grid.rows();ini=self.root/'Moba.ini';ini.write_bytes(core.export_bytes(rows))
+        target=integration.Target('MobaXterm.exe',str(ini),str(ini));running=[123]
+        session_state.save_disabled(self.store,self.window.workspace.path,{session_state.identity(r) for r in rows})
+        self.window.workspace.applied=[];self.window.dry_run=False
+        with patch.object(integration,'find_target',return_value=target), \
+             patch.object(integration,'matching_pids',side_effect=lambda _:running), \
+             patch.object(integration,'request_normal_close',side_effect=lambda _:running.clear()), \
+             patch.object(integration,'restart',side_effect=lambda _:running.append(123)):
+            self.window.register_bulk();self.wait_registration()
+        self.assertEqual(integration.bookmark_records(ini.read_bytes()),{})
+        self.assertIn('비활성 2개',self.window.status.text())
+
+    def test_global_deactivate_reapplies_already_inactive_rows(self):
+        session_state.save_disabled(self.store,self.window.workspace.path,
+                                    {session_state.identity(r) for r in self.window.grid.rows()})
+        with patch.object(self.window,'start_registration') as start:
+            self.window.pause_action.click()
+        self.assertEqual(len(start.call_args.kwargs['operation']['selected']),2)

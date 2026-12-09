@@ -598,13 +598,13 @@ def open_session(target, row, *, allow_missing_keys=()):
 
 
 
-def registration_scope(rows, managed=None, *, pause=None, resume=None):
+def registration_scope(rows, managed=None, *, pause=None, resume=None, disabled=()):
     if pause is not None and resume is not None:
         raise ValueError('활성화와 비활성화를 동시에 실행할 수 없습니다.')
-    remove_selected = set()
+    remove_selected = {session_state.identity(row) for row in disabled}
     if pause is not None:
         managed = list(pause)
-        remove_selected = {session_state.identity(row) for row in pause}
+        remove_selected.update(session_state.identity(row) for row in pause)
         rows = []
     elif resume is not None:
         rows = list(resume)
@@ -613,14 +613,14 @@ def registration_scope(rows, managed=None, *, pause=None, resume=None):
     return rows, managed, remove_selected
 
 
-def preview_registration(target, rows, managed=None, *, pause=None, resume=None, decisions=None):
-    rows, managed, removals = registration_scope(rows, managed, pause=pause, resume=resume)
+def preview_registration(target, rows, managed=None, *, pause=None, resume=None, decisions=None, disabled=()):
+    rows, managed, removals = registration_scope(rows, managed, pause=pause, resume=resume, disabled=disabled)
     return reconcile_bookmarks(Path(target.session_file).read_bytes(), rows, managed or [],
                                decisions=decisions, remove_selected=removals)
 
 
-def register(target, rows, root, progress=lambda message: None, *, timeout=25, managed=None, pause=None, resume=None, allow_missing_keys=(), decisions=None):
-    rows, managed, remove_selected = registration_scope(rows, managed, pause=pause, resume=resume)
+def register(target, rows, root, progress=lambda message: None, *, timeout=25, managed=None, pause=None, resume=None, allow_missing_keys=(), decisions=None, disabled=()):
+    rows, managed, remove_selected = registration_scope(rows, managed, pause=pause, resume=resume, disabled=disabled)
     rows = core.validate_batch(rows, check_keys=True, allow_missing_keys=allow_missing_keys) if rows else []
     if managed is not None:
         managed = core.validate_batch(managed) if managed else []
@@ -637,7 +637,7 @@ def register(target, rows, root, progress=lambda message: None, *, timeout=25, m
         # Explicit pause/resume also refreshes Moba's in-memory session cache.
         # A shared file can be current while the running UI still holds an old
         # host for the same name; never open that stale record on activation.
-        if not pause and not resume and not requested_additions and pids and active_view_contains(target, rows, managed, decisions=decisions):
+        if not pause and not resume and not disabled and not requested_additions and pids and active_view_contains(target, rows, managed, decisions=decisions):
             return {"added": 0, "requested": len(rows), "target": target.to_dict(), "backup": None,
                     "source_sha256": digest(original), "active_view_verified": True, 'skipped': skipped}
         pending = Path(target.pending) if target.pending else None
@@ -673,11 +673,11 @@ def register(target, rows, root, progress=lambda message: None, *, timeout=25, m
             progress("기존 세션에 추가합니다.")
             before = source.read_bytes()
             after, count = merger(before, rows)
-            if pause:
+            if pause or disabled:
                 records = bookmark_records(before, only=remove_selected)
                 directory = Path(root) / 'paused-records'
                 directory.mkdir(parents=True, exist_ok=True)
-                for row in pause:
+                for row in [*(pause or []), *disabled]:
                     record = records.get(session_state.identity(row))
                     if record is not None:
                         core.Store(root)._atomic(directory / session_state.snapshot_name(target, row), record)

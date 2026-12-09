@@ -119,6 +119,12 @@ def run_case(exe, root, kind, shared, *, folder=r'Clients\Nested', bookmark_over
                 return True
             user.EnumWindows(inspect_dialog,0)
         result['pass'] = bookmark_override is None and result['unrelatedPreserved'] and result['unrelatedConflictPreserved'] and not result['decoyConnected'] and result['paused'] and result['restored'] and ((result['received'] and result.get('handshake') == kind) or result.get('rdpPasswordPromptOpened',False))
+        if kind == 'SSH' and result['pass']:
+            # A locally inactive session can be re-added outside Quick Connect.
+            # Whole-document reflection must remove it even without old history.
+            integration.register(target, [], root/'qc', managed=[], disabled=[row])
+            result['bulkInactiveReapplied'] = (row['folder'].casefold(), row['name'].casefold()) not in integration.bookmark_records(source.read_bytes())
+            result['pass'] &= result['bulkInactiveReapplied']
     except Exception as exc:
         result['error'] = str(exc)
         result['pass'] = False

@@ -104,3 +104,16 @@ class ScopedRegistrationTests(unittest.TestCase):
         with self.assertRaises(moba.BookmarkConflict) as caught:
             moba.preview_registration(self.target,[self.rows[4]],[])
         self.assertEqual(caught.exception.key,session_state.identity(self.rows[4]))
+
+    def test_bulk_reflection_removes_disabled_rows_without_replaying_their_stale_metadata(self):
+        with self.assertRaises(moba.BookmarkConflict) as caught:
+            moba.preview_registration(self.target,self.rows[2:],[],disabled=self.rows[:2])
+        conflict=caught.exception
+        receipt=self.register(self.rows[2:],managed=[],disabled=self.rows[:2],
+                              allow_missing_keys={core.key_identity(self.rows[4]['bastion_key_path'])},
+                              decisions={conflict.key:{'action':'keep','sha256':conflict.record_sha256}})
+        actual=moba.bookmark_records(self.ini.read_bytes())
+        self.assertNotIn(session_state.identity(self.rows[0]),actual)
+        self.assertNotIn(session_state.identity(self.rows[1]),actual)
+        self.assertTrue(moba.same_connection(actual[conflict.key],self.current[4]))
+        self.assertTrue(receipt['active_view_verified'])

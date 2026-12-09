@@ -1077,13 +1077,14 @@ class RegistrationWorker(QObject):
     finished = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, target, rows, root, managed=None, operation=None, allow_missing_keys=(), decisions=None):
+    def __init__(self, target, rows, root, managed=None, operation=None, allow_missing_keys=(), decisions=None, disabled=()):
         super().__init__()
         self.target, self.rows, self.root = target, rows, root
         self.managed = managed
         self.operation = operation
         self.allow_missing_keys = allow_missing_keys
         self.decisions = decisions or {}
+        self.disabled = disabled
 
     def run(self):
         try:
@@ -1092,6 +1093,8 @@ class RegistrationWorker(QObject):
                 options['allow_missing_keys'] = self.allow_missing_keys
             if self.decisions:
                 options['decisions'] = self.decisions
+            if self.disabled:
+                options['disabled'] = self.disabled
             if self.operation:
                 options['resume' if self.operation['enable'] else 'pause'] = self.operation['selected']
             result = integration.register(self.target, self.rows, self.root, self.progress.emit, managed=self.managed, **options)
@@ -1945,9 +1948,9 @@ class MainWindow(QMainWindow):
                 raise ValueError('표에서 적용할 연결을 먼저 선택하세요.')
             rows = self.grid.rows()
             selected = core.validate_batch([rows[i] for i in chosen])
-            if all_rows:
+            if all_rows and enable:
                 selected = [row for row in selected if self.row_paused(row) == enable]
-            elif not enable:
+            elif not enable and not all_rows:
                 selected = [row for row in selected if not self.row_paused(row)]
             if not selected:
                 self.set_status('모든 연결이 이미 활성 상태입니다.' if enable else '선택한 연결이 비어 있거나 이미 비활성 상태입니다.')
@@ -2041,6 +2044,9 @@ class MainWindow(QMainWindow):
             return
         decisions = {}
         scope = {('resume' if operation['enable'] else 'pause'): operation['selected']} if operation else {}
+        disabled = [] if operation else [row for row in shared_file.clean(self.grid.rows()) if self.row_paused(row)]
+        if disabled:
+            scope['disabled'] = disabled
         while True:
             try:
                 integration.preview_registration(target, rows, managed, decisions=decisions, **scope)
@@ -2058,7 +2064,7 @@ class MainWindow(QMainWindow):
         self.centralWidget().setEnabled(False)
         self.set_status('MobaXterm 저장 목록을 갱신합니다.')
         thread = QThread(self)
-        worker = RegistrationWorker(target, rows, self.store.root, managed, operation, approved, decisions)
+        worker = RegistrationWorker(target, rows, self.store.root, managed, operation, approved, decisions, disabled)
         worker.moveToThread(thread)
         self.registration_thread, self.registration_worker = thread, worker
         self.registration_rows = copy.deepcopy(rows)
@@ -2099,6 +2105,7 @@ class MainWindow(QMainWindow):
                     self.set_status(f"{len(operation['selected'])}개 세션을 MobaXterm 목록에서 제거했습니다. 연결은 보관되며 빈 폴더는 남을 수 있습니다.")
             else:
                 self.set_status(f"기존 MobaXterm에 {len(self.registration_rows)}개 세션을 반영했습니다." +
+                                (f' 비활성 {len(self.registration_worker.disabled)}개는 저장 목록에서 제외했습니다.' if self.registration_worker.disabled else '') +
                                 (f' 충돌 {len(skipped)}개는 기존 Moba 정보를 유지했습니다.' if skipped else ''))
         except (ValueError, OSError) as exc:
             self.set_status("MobaXterm 반영 완료. 도구 기록 저장 실패: " + str(exc), True)
@@ -2131,10 +2138,8 @@ class MainWindow(QMainWindow):
                 if rows:
                     rows = core.validate_batch(rows)
                 if not rows and not self.workspace.applied:
-                    if any(self.row_paused(row) for row in shared_file.clean(self.grid.rows())):
-                        self.set_status('모든 연결이 비활성 상태입니다. 다시 사용할 연결을 선택하고 활성화 후 열기를 누르세요.')
-                        return
-                    raise ValueError('공유 파일에 연결을 추가하세요.')
+                    if not any(self.row_paused(row) for row in shared_file.clean(self.grid.rows())):
+                        raise ValueError('공유 파일에 연결을 추가하세요.')
                 if self.workspace.applied and rows != self.workspace.applied and not self.dry_run:
                     if QMessageBox.question(self, 'MobaXterm 반영',
                             '이 공유 파일에서 이전에 반영한 연결의 수정·삭제도 적용할까요? 다른 세션은 유지됩니다.',
