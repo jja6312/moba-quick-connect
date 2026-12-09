@@ -381,6 +381,9 @@ class ConnectionRowHeader(QHeaderView):
         super().__init__(Qt.Orientation.Vertical, table)
         self.table = table
         self.anchor = None
+        self.toggles = {}
+        table.verticalScrollBar().valueChanged.connect(self.refresh_toggles)
+        self.sectionResized.connect(self.refresh_toggles)
         self.setMouseTracking(True)
         self.viewport().setMouseTracking(True)
         image = QPixmap(24, 24)
@@ -392,6 +395,54 @@ class ConnectionRowHeader(QHeaderView):
         painter.end()
         self.viewport().setCursor(QCursor(image, 21, 12))
         self.setToolTip("클릭/드래그: 연결 전체 선택\nCtrl+C: 숨긴 Bastion까지 복사")
+
+    def refresh_toggles(self, *_):
+        if not hasattr(self.table, 'is_paused') or self.table.mutating:
+            return
+        visible = set()
+        for index, row in enumerate(self.table.rows()):
+            y = self.sectionViewportPosition(index * 2)
+            height = self.sectionSize(index * 2)
+            if y + height <= 0 or y >= self.viewport().height():
+                continue
+            visible.add(index)
+            if index not in self.toggles:
+                toggle = QCheckBox(self.viewport())
+                toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+                toggle.clicked.connect(lambda checked, r=index: self.table.activationRequested.emit(r, checked))
+                self.toggles[index] = toggle
+            toggle = self.toggles[index]
+            active = not self.table.is_paused(row)
+            toggle.setChecked(active)
+            toggle.setText('활성' if active else '비활성')
+            toggle.setAccessibleName(f'{index + 1}행 MobaXterm 활성 상태')
+            toggle.setToolTip('끄면 Moba 저장 목록에서 제거 · 켜면 복원 후 세션 열기')
+            toggle.setEnabled(bool(row.get('host', '').strip()) and self.table.can_toggle())
+            toggle.setGeometry(34, y + 2, 86, max(26, height - 4))
+            toggle.show()
+        for index in set(self.toggles) - visible:
+            toggle = self.toggles.pop(index)
+            toggle.hide()
+            toggle.setEnabled(False)
+            toggle.deleteLater()
+
+    def paintSection(self, painter, rect, index):
+        painter.save()
+        painter.fillRect(rect, themes.color(self, '#232132'))
+        painter.setPen(themes.color(self, '#a7a2bd'))
+        if index % 2 == 0:
+            painter.drawText(rect.adjusted(4, 0, -88, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, str(index // 2 + 1))
+        painter.setPen(themes.color(self, '#3b374e'))
+        painter.drawLine(rect.bottomLeft(), rect.bottomRight())
+        painter.restore()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.refresh_toggles()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh_toggles()
 
     def mousePressEvent(self, event):
         section = self.logicalIndexAt(event.position().toPoint())
@@ -418,6 +469,7 @@ class ConnectionRowHeader(QHeaderView):
 class ConnectionGrid(QTableWidget):
     bastionVisibilityChanged = Signal(bool)
     rowsEdited = Signal(object, object)
+    activationRequested = Signal(int, bool)
     MAIN_FIELDS = ("name", "host", "protocol", *core.FIELDS[3:7])
     JUMP_FIELDS = (None, "bastion_host", None, "bastion_user", "bastion_port", "bastion_key_path", None)
     FULL_FIELDS = (*MAIN_FIELDS, *core.FIELDS[7:])
@@ -429,6 +481,7 @@ class ConnectionGrid(QTableWidget):
         self.protocol = protocol
         self.history = []
         self.is_paused = lambda row: False
+        self.can_toggle = lambda: False
         self.mutating = False
         self.drag_seed = None
         self.drag_target = None
@@ -459,7 +512,7 @@ class ConnectionGrid(QTableWidget):
         self.setVerticalHeader(ConnectionRowHeader(self))
         self.verticalHeader().setDefaultSectionSize(30)
         self.verticalHeader().setMinimumSectionSize(26)
-        self.verticalHeader().setFixedWidth(68)
+        self.verticalHeader().setFixedWidth(122)
         self.horizontalHeader().setStretchLastSection(False)
         self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.itemChanged.connect(self.on_item_changed)
@@ -609,6 +662,7 @@ class ConnectionGrid(QTableWidget):
                 header = self.verticalHeaderItem(index * 2)
                 header.setText(f'{index + 1} 보관' if paused else str(index + 1))
                 header.setToolTip('비활성: 이 PC의 MobaXterm 목록에서 제외됩니다.' if paused else 'MobaXterm 반영 대상')
+                header.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
                 for layer in (0, 1):
                     for col in range(self.columnCount()):
                         item = self.item(index * 2 + layer, col)
@@ -618,6 +672,7 @@ class ConnectionGrid(QTableWidget):
                             item.setFont(font)
         finally:
             self.mutating = previous
+        self.verticalHeader().refresh_toggles()
 
     def append_rows(self, count=1, *, record=True):
         if self.logical_count() + count > 2000:
@@ -1022,15 +1077,18 @@ class RegistrationWorker(QObject):
     finished = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, target, rows, root, managed=None, operation=None):
+    def __init__(self, target, rows, root, managed=None, operation=None, allow_missing_keys=()):
         super().__init__()
         self.target, self.rows, self.root = target, rows, root
         self.managed = managed
         self.operation = operation
+        self.allow_missing_keys = allow_missing_keys
 
     def run(self):
         try:
             options = {}
+            if self.allow_missing_keys:
+                options['allow_missing_keys'] = self.allow_missing_keys
             if self.operation:
                 options['resume' if self.operation['enable'] else 'pause'] = self.operation['selected']
             result = integration.register(self.target, self.rows, self.root, self.progress.emit, managed=self.managed, **options)
@@ -1038,7 +1096,7 @@ class RegistrationWorker(QObject):
                 result['open_requested'] = 0
                 try:
                     for row in self.operation['selected']:
-                        integration.open_session(self.target, row)
+                        integration.open_session(self.target, row, **({'allow_missing_keys': self.allow_missing_keys} if self.allow_missing_keys else {}))
                         result['open_requested'] += 1
                 except (OSError, ValueError) as exc:
                     result['open_error'] = str(exc)
@@ -1318,19 +1376,21 @@ class MainWindow(QMainWindow):
         outer.addLayout(controls)
         self.grid = ConnectionGrid(lambda: self.store.profile, lambda: self.bulk_protocol.currentText(), key_library=self.key_library)
         self.grid.is_paused = self.row_paused
+        self.grid.can_toggle = lambda: bool(self.workspace and self.workspace.path) and self.registration_thread is None
+        self.grid.activationRequested.connect(lambda index, enabled: self.change_sessions(enable=enabled, indices=[index]))
         self.grid.rowsEdited.connect(self.migrate_paused_name)
         self.grid.bastionVisibilityChanged.connect(self.sync_bastion_button)
         self.grid.set_details(self.details.isChecked())
         self.grid.setAccessibleName("일괄 연결 입력 표")
         outer.addWidget(self.grid, 1)
         sessions = QHBoxLayout()
-        self.pause_action = button('비활성화', lambda: self.change_sessions(enable=False))
-        self.pause_action.setToolTip('선택한 연결을 보관하고 MobaXterm 저장 목록에서만 제거합니다.')
+        self.pause_action = button('전체 비활성화', lambda: self.change_sessions(enable=False, all_rows=True))
+        self.pause_action.setToolTip('모든 연결을 보관하고 MobaXterm 저장 목록에서 제거합니다.')
         sessions.addWidget(self.pause_action)
-        self.resume_action = button('활성화 후 열기', lambda: self.change_sessions(enable=True))
-        self.resume_action.setToolTip('선택한 연결을 MobaXterm에 복원하고 세션을 엽니다.')
+        self.resume_action = button('전체 활성화', lambda: self.change_sessions(enable=True, all_rows=True))
+        self.resume_action.setToolTip('비활성 연결을 모두 복원하고 세션을 엽니다.')
         sessions.addWidget(self.resume_action)
-        sessions.addWidget(label('선택한 연결에 적용 · 보관 상태는 이 PC에 저장', 'muted'), 1)
+        sessions.addWidget(label('행별 체크로 전환 · 상태는 이 PC에 저장', 'muted'), 1)
         outer.addLayout(sessions)
         hints = QHBoxLayout()
         hints.addWidget(label("Enter 다음 행   Alt+Enter Bastion   ← 행 선택   Shift+↑↓ 여러 행 선택", "muted"), 1)
@@ -1406,6 +1466,7 @@ class MainWindow(QMainWindow):
                     return
                 rows = candidate.open(path, accept_keys=True)
         self.workspace = candidate
+        self.saved_key_approvals = set()
         self.shared_keys.setChecked(candidate.include_keys)
         self.grid.history.clear()
         self.grid.set_rows(rows or [core.new_row(self.store.profile)])
@@ -1469,7 +1530,7 @@ class MainWindow(QMainWindow):
             return
         self.save_shared()
 
-    def save_shared(self, *, manual=False, expected_hash=None):
+    def save_shared(self, *, manual=False, expected_hash=None, approved_keys=()):
         if not self.workspace or not self.workspace.path:
             return False
         if self.registration_thread is not None:
@@ -1479,6 +1540,9 @@ class MainWindow(QMainWindow):
             self.grid.commit_editor()
         snapshot = self.grid.rows()
         try:
+            approved = self.review_key_paths(shared_file.clean(snapshot), approved_keys) if manual else set(getattr(self, 'saved_key_approvals', ()))
+            if approved is None:
+                return False
             if manual and self.workspace.base and not shared_file.clean(snapshot):
                 allow_empty = QMessageBox.question(self, '모든 연결 삭제', '공유 파일의 모든 연결을 삭제할까요?',
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -1488,7 +1552,7 @@ class MainWindow(QMainWindow):
             while True:
                 try:
                     rows = self.workspace.sync(snapshot, choices=choices, accept_keys=accept_keys,
-                                               allow_empty=allow_empty, reviewed_hash=reviewed_hash)
+                                               allow_empty=allow_empty, reviewed_hash=reviewed_hash, skip_keys=approved)
                     break
                 except shared_file.KeyReview as exc:
                     if not manual or QMessageBox.question(self, '공유 키 확인', str(exc) + '\n키를 이 PC에 가져오고 공유할까요?',
@@ -1523,6 +1587,7 @@ class MainWindow(QMainWindow):
                 self.grid.set_rows(rows + templates or [core.new_row(self.store.profile)])
                 self.key_library.changed.emit()
             self.shared_error = ''
+            self.saved_key_approvals = approved
             self.refresh_shared_status('저장됨')
             if manual:
                 self.set_status('공유 파일에 저장했습니다.')
@@ -1542,10 +1607,13 @@ class MainWindow(QMainWindow):
         self.perform(action)
 
     def export_package_rows(self, rows):
-        rows = core.validate_batch(rows, check_keys=True)
+        rows = core.validate_batch(rows)
+        approved = self.review_key_paths(rows)
+        if approved is None:
+            return
         path, _ = QFileDialog.getSaveFileName(self, "연결 내보내기 — 키 파일 포함", "연결.mobaquick.zip", "연결 묶음 (*.mobaquick.zip *.zip)")
         if path:
-            result = portable.export_bundle(path, rows, self.store.state["favorite_keys"], overwrite=True)
+            result = portable.export_bundle(path, rows, self.store.state["favorite_keys"], overwrite=True, allow_missing_keys=approved)
             self.set_status(f"연결 {result['connections']}개와 키 {result['keys']}개를 내보냈습니다.")
 
     def import_package(self):
@@ -1773,8 +1841,12 @@ class MainWindow(QMainWindow):
         def action():
             row = self.settings_form.get_row()
             self.settings_draft[self.settings_kind] = {f: row.get(f, "") for f in core.DEFAULTS[self.settings_kind]}
-            for kind, values in self.settings_draft.items():
-                core.normalize({**values, "protocol": kind, "host": "192.0.2.1"}, check_keys=True)
+            rows = [core.normalize({**values, 'protocol': kind, 'host': '192.0.2.1'}) for kind, values in self.settings_draft.items()]
+            if self.review_key_paths(rows) is None:
+                return
+            for row in rows:
+                kind = row['protocol']
+                self.settings_draft[kind] = {f: row[f] for f in core.DEFAULTS[kind]}
             exe = self.exe_field.text().strip().strip('"')
             if exe:
                 core.launch_arguments(exe, self.store.root / "placeholder.ini")
@@ -1814,6 +1886,24 @@ class MainWindow(QMainWindow):
             return session_state.disabled(self.store, self.workspace.path)
         return set()
 
+    def review_key_paths(self, rows, approved=()):
+        missing = core.missing_key_files(rows)
+        approved = set(approved) & {core.key_identity(issue['path']) for issue in missing}
+        issues = [issue for issue in missing if core.key_identity(issue['path']) not in approved]
+        if not issues:
+            return approved
+        details = '\n\n'.join(f"{issue['row']}행 · {issue['name']} · {core.HEADERS[core.FIELDS.index(issue['field'])]}\n{issue['path']}" for issue in issues)
+        dialog = QMessageBox(QMessageBox.Icon.Warning, '키 파일 경로 확인',
+            f'키 경로 {len(issues)}곳에서 파일을 찾을 수 없거나 접근할 수 없습니다.\n\n' + details[:1400] +
+            '\n\n확인을 누르면 입력한 경로를 유지하고 다음 단계로 진행합니다.\n찾지 못한 키 파일은 공유 파일·내보내기에 포함하지 않습니다.',
+            QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel, self)
+        dialog.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setDetailedText(details)
+        if dialog.exec() != QMessageBox.StandardButton.Ok:
+            return None
+        return approved | {core.key_identity(issue['path']) for issue in issues}
+
     def row_paused(self, row):
         try:
             return session_state.identity(row) in self.paused_identities()
@@ -1836,21 +1926,25 @@ class MainWindow(QMainWindow):
         if updated != excluded:
             self.perform(lambda: session_state.save_disabled(self.store, self.workspace.path, updated))
 
-    def change_sessions(self, *, enable):
+    def change_sessions(self, *, enable, indices=None, all_rows=False):
         def action():
             if self.registration_thread is not None:
                 raise ValueError('진행 중인 MobaXterm 반영이 끝난 뒤 다시 시도하세요.')
             if not self.workspace or not self.workspace.path:
                 raise ValueError('공유 파일을 열거나 새로 만든 뒤 연결을 선택하세요.')
             self.grid.commit_editor()
-            indices = sorted({i.row() // 2 for i in self.grid.selectedIndexes()})
-            if not indices:
+            chosen = (list(range(self.grid.logical_count())) if all_rows else
+                      indices if indices is not None else sorted({i.row() // 2 for i in self.grid.selectedIndexes()}))
+            if not chosen:
                 raise ValueError('표에서 적용할 연결을 먼저 선택하세요.')
-            selected = core.validate_batch([self.grid.rows()[i] for i in indices], check_keys=enable)
-            if not enable:
+            rows = self.grid.rows()
+            selected = core.validate_batch([rows[i] for i in chosen])
+            if all_rows:
+                selected = [row for row in selected if self.row_paused(row) == enable]
+            elif not enable:
                 selected = [row for row in selected if not self.row_paused(row)]
             if not selected:
-                self.set_status('접속 IP가 있는 연결을 선택하세요.' if enable else '선택한 연결이 비어 있거나 이미 비활성 상태입니다.')
+                self.set_status('모든 연결이 이미 활성 상태입니다.' if enable else '선택한 연결이 비어 있거나 이미 비활성 상태입니다.')
                 return
             reviewed = copy.deepcopy(selected)
             if not self.save_shared(manual=True):
@@ -1866,10 +1960,11 @@ class MainWindow(QMainWindow):
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
                 return
-            self.start_registration([], operation={'enable': enable, 'selected': selected})
+            self.start_registration([], operation={'enable': enable, 'selected': selected}, approved_keys=self.saved_key_approvals)
         self.perform(action)
+        self.grid.refresh_states()
 
-    def start_registration(self, rows, *, operation=None):
+    def start_registration(self, rows, *, operation=None, approved_keys=()):
         if self.registration_thread is not None:
             self.set_status("세션 추가가 진행 중입니다.")
             return
@@ -1885,7 +1980,10 @@ class MainWindow(QMainWindow):
                 self.workspace.applied = copy.deepcopy(rows)
                 self.workspace.remember(self.grid.rows())
             elif rows:
-                self.store.add(rows)
+                approved = self.review_key_paths(rows, approved_keys)
+                if approved is None:
+                    return
+                self.store.add(rows, allow_missing_keys=approved)
             self.set_status(f"{len(rows)}개 세션을 추가했습니다.")
             self.grid.refresh_states()
             return
@@ -1907,6 +2005,9 @@ class MainWindow(QMainWindow):
             rows, managed, excluded = session_state.plan(managed or [], operation['selected'],
                                                         self.paused_identities(), enable=operation['enable'])
             operation = {**operation, 'excluded': excluded}
+        approved = self.review_key_paths(rows, approved_keys)
+        if approved is None:
+            return
         self.bulk_action.setEnabled(False)
         self.pause_action.setEnabled(False)
         self.resume_action.setEnabled(False)
@@ -1914,7 +2015,7 @@ class MainWindow(QMainWindow):
         self.centralWidget().setEnabled(False)
         self.set_status('MobaXterm 저장 목록을 갱신합니다.')
         thread = QThread(self)
-        worker = RegistrationWorker(target, rows, self.store.root, managed, operation)
+        worker = RegistrationWorker(target, rows, self.store.root, managed, operation, approved)
         worker.moveToThread(thread)
         self.registration_thread, self.registration_worker = thread, worker
         self.registration_rows = copy.deepcopy(rows)
@@ -1942,7 +2043,7 @@ class MainWindow(QMainWindow):
                 self.workspace.remember(self.grid.rows())
                 self.store.save()
             else:
-                self.store.add(self.registration_rows)
+                self.store.add(self.registration_rows, allow_missing_keys=self.registration_worker.allow_missing_keys)
             if operation:
                 if operation['enable']:
                     self.set_status(f"활성화 완료. 세션 {result.get('open_requested', 0)}개 열기를 요청했습니다." +
@@ -1981,7 +2082,7 @@ class MainWindow(QMainWindow):
             if self.workspace and self.workspace.path:
                 rows = [row for row in shared_file.clean(self.grid.rows()) if not self.row_paused(row)]
                 if rows:
-                    rows = core.validate_batch(rows, check_keys=True)
+                    rows = core.validate_batch(rows)
                 if not rows and not self.workspace.applied:
                     if any(self.row_paused(row) for row in shared_file.clean(self.grid.rows())):
                         self.set_status('모든 연결이 비활성 상태입니다. 다시 사용할 연결을 선택하고 활성화 후 열기를 누르세요.')
@@ -1994,8 +2095,8 @@ class MainWindow(QMainWindow):
                             QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
                         return
             else:
-                rows = core.validate_batch(self.grid.rows(), check_keys=True)
-            self.start_registration(rows)
+                rows = core.validate_batch(self.grid.rows())
+            self.start_registration(rows, approved_keys=self.saved_key_approvals if self.workspace and self.workspace.path else ())
         self.perform(action)
 
     def change_bulk_kind(self, kind):
@@ -2046,7 +2147,12 @@ class MainWindow(QMainWindow):
             self.set_status("세션 파일을 저장했습니다. MobaXterm의 세션 가져오기에 사용할 수 있습니다.")
 
     def export_bulk(self):
-        self.perform(lambda: self.export_rows(core.validate_batch(self.grid.rows(), check_keys=True)))
+        def action():
+            self.grid.commit_editor()
+            rows = core.validate_batch(self.grid.rows())
+            if self.review_key_paths(rows) is not None:
+                self.export_rows(rows)
+        self.perform(action)
 
     def export_saved(self):
         if not self.store.state["connections"]:

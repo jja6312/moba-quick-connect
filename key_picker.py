@@ -128,7 +128,8 @@ class KeyPicker(QWidget):
     def text(self):
         if not self._editing_query:
             return self._selected_path
-        return self.combo.currentText()
+        text = self.combo.currentText()
+        return self.library.store.resolve_key_input(text) if self.library else text
 
     def setText(self, text):
         self._selected_path = str(text)

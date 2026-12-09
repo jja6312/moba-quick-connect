@@ -4,7 +4,8 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import argparse
 from pathlib import Path
 import tempfile
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtCore import QTimer
 import app as ui
 import core
 import session_state
@@ -35,6 +36,15 @@ def main():
         window.theme_picker.setCurrentIndex(window.theme_picker.findData('light'))
         application.processEvents()
         window.grab().save(str(args.output/'03-light-paused.png'))
+        def capture_warning():
+            dialog = application.activeModalWidget()
+            if isinstance(dialog, QMessageBox):
+                dialog.grab().save(str(args.output/'04-key-path-warning.png'))
+                dialog.reject()
+        QTimer.singleShot(100, capture_warning)
+        window.review_key_paths([{**rows[0], 'key_path': r'C:\Example\missing-target.pem',
+                                  'bastion_host': '192.0.2.99', 'bastion_user': 'opc', 'bastion_port': '22',
+                                  'bastion_key_path': r'C:\Example\missing-jump.pem'}])
         window.shared_timer.stop();window.quitting = True;window.close()
 
 

@@ -117,7 +117,8 @@ class MobaImportInterfaceTests(unittest.TestCase):
         missing = self.root/'unread-private-new.pem'
         self.source.write_bytes(core.export_bytes([row('new', host='192.0.2.55', key_path=str(missing))]))
         snapshot = moba_import.read_snapshot(self.source)
-        with patch.object(ui.QMessageBox, 'question', side_effect=[QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No]):
+        with patch.object(ui.QMessageBox, 'question', side_effect=[QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No]), \
+             patch.object(ui.QMessageBox, 'exec', return_value=QMessageBox.StandardButton.Ok):
             self.assertTrue(self.window.apply_moba_import(snapshot, 'missing', self.digest()))
         bundle = shared_file.read(self.window.workspace.path)[1]
         self.assertEqual(len(bundle.keys), 1)

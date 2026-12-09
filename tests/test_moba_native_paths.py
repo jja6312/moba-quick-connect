@@ -41,8 +41,9 @@ class NativeMobaPathTests(unittest.TestCase):
                             'key_path':r'_ProfileDir_\Keys\Connection.PEM',
                             'bastion_host':'198.51.100.1','bastion_user':'jump',
                             'bastion_key_path':r'_LocalAppDataDir_\Keys\Jump.PEM'})
-        record=core.session_line(row).split('=',1)[1].encode()
         concrete={**row,'key_path':r'C:\Profiles\User\Keys\connection.pem','bastion_key_path':r'C:\Local\Keys\jump.pem'}
+        record=core.session_line(concrete).split('=',1)[1].encode()
+        record=record.replace(b'C:\\Profiles\\User',b'_ProfileDir_').replace(b'C:\\Local',b'_LocalAppDataDir_')
         with patch.dict(os.environ, {'USERPROFILE':r'C:\Profiles\User','LOCALAPPDATA':r'C:\Local'}):
             self.assertTrue(integration.same_connection(record,concrete))
             self.assertFalse(integration.same_connection(record,{**concrete,'key_path':r'D:\Other\connection.pem'}))

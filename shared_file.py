@@ -219,14 +219,14 @@ class Workspace:
             os.fsync(output.fileno())
         return self.open(path)
 
-    def wire(self, rows):
+    def wire(self, rows, *, skip_keys=()):
         packed, keys, names = [], {}, {}
         for row in clean(rows):
             item = dict(row)
             for field in portable.KEY_FIELDS:
                 path = row[field]
                 item[field] = ''
-                if path and self.include_keys and core.key_identity(path) not in self.private_keys:
+                if path and self.include_keys and core.key_identity(path) not in self.private_keys and core.key_identity(path) not in skip_keys:
                     data = portable._read_key(path)
                     name = 'keys/' + hashlib.sha256(data).hexdigest() + '.key'
                     keys[name] = data
@@ -235,12 +235,12 @@ class Workspace:
             packed.append(item)
         return packed, keys, names
 
-    def sync(self, rows, *, choices=None, accept_keys=False, allow_empty=False, reviewed_hash=None):
+    def sync(self, rows, *, choices=None, accept_keys=False, allow_empty=False, reviewed_hash=None, skip_keys=()):
         if not self.path:
             raise ValueError('공유 파일을 열거나 새로 만드세요.')
         # Keep invalid drafts too; never replace them with an automatic download.
         self.remember(rows)
-        local, keys, names = self.wire(rows)
+        local, keys, names = self.wire(rows, skip_keys=skip_keys)
         with lease(self.path):
             before, remote = read(self.path)  # Missing or malformed never means empty.
             document_hash = hashlib.sha256(before).hexdigest()

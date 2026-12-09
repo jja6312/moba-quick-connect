@@ -526,9 +526,9 @@ def resume_records(raw, rows, target, root):
     return output
 
 
-def open_session(target, row):
+def open_session(target, row, *, allow_missing_keys=()):
     """Select and open a bookmark in the verified, already-running native profile."""
-    row = core.normalize(row, check_keys=True)
+    row = core.normalize(row, check_keys=True, allow_missing_keys=allow_missing_keys)
     if not matching_pids(target):
         raise ValueError('복원된 MobaXterm 세션을 확인한 뒤 다시 열어주세요.')
     hwnd = wait_for_window(target)
@@ -557,8 +557,8 @@ def open_session(target, row):
 
 
 
-def register(target, rows, root, progress=lambda message: None, *, timeout=25, managed=None, pause=None, resume=None):
-    rows = core.validate_batch(rows, check_keys=True) if rows or managed is None else []
+def register(target, rows, root, progress=lambda message: None, *, timeout=25, managed=None, pause=None, resume=None, allow_missing_keys=()):
+    rows = core.validate_batch(rows, check_keys=True, allow_missing_keys=allow_missing_keys) if rows or managed is None else []
     if managed is not None:
         managed = core.validate_batch(managed) if managed else []
     merger = (lambda raw, requested: reconcile_bookmarks(raw, requested, managed)) if managed is not None else merge_bookmarks
