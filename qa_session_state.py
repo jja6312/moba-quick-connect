@@ -43,7 +43,8 @@ def main():
                 dialog.reject()
         QTimer.singleShot(100, capture_warning)
         window.review_key_paths([{**rows[0], 'key_path': r'C:\Example\missing-target.pem',
-                                  'bastion_host': '192.0.2.99', 'bastion_key_path': r'C:\Example\missing-jump.pem'}])
+                                  'bastion_host': '192.0.2.99', 'bastion_user': 'opc', 'bastion_port': '22',
+                                  'bastion_key_path': r'C:\Example\missing-jump.pem'}])
         window.shared_timer.stop();window.quitting = True;window.close()
 
 
