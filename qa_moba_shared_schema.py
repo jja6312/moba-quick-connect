@@ -17,6 +17,8 @@ def main():
     args=parser.parse_args()
     if os.environ.get('GITHUB_ACTIONS') != 'true':
         raise SystemExit('Isolated GitHub CI desktop only')
+    from PySide6.QtWidgets import QApplication
+    capture_app=QApplication.instance() or QApplication([])
     output=Path('qa/shared-schema.json');output.parent.mkdir(exist_ok=True)
     report={}
     user=ctypes.WinDLL('user32',use_last_error=True)
@@ -87,7 +89,7 @@ def main():
                 if ready:break
                 if time.monotonic()>deadline:raise ValueError('Native main tree not ready')
                 time.sleep(.2)
-            time.sleep(.3)
+            time.sleep(5)
             items=menus(user.GetMenu(hwnd));report['sharedMenus']=[item for item in items if 'shared' in ' '.join(item['path']).casefold()]
             if report['sharedMenus']:
                 entry=next(item for item in report['sharedMenus'] if 'manage' in ' '.join(item['path']).casefold())
@@ -101,6 +103,7 @@ def main():
                 user.GetForegroundWindow.restype=W.HWND
                 user.SetWindowPos(hwnd,W.HWND(-1),0,0,0,0,0x43);time.sleep(.2)
                 point=W.POINT(330,10);user.ClientToScreen(hwnd,ctypes.byref(point))
+                report['menuPoint']=[point.x,point.y];report['mainInfo']=info(hwnd)
                 pointed=user.WindowFromPoint(point);owner=W.DWORD();user.GetWindowThreadProcessId(pointed,ctypes.byref(owner))
                 if owner.value not in integration.matching_pids(target):raise ValueError('CI menu click is outside owned Moba')
                 user.SetCursorPos(point.x,point.y);user.mouse_event(2,0,0,0,0);user.mouse_event(4,0,0,0,0);time.sleep(.2)

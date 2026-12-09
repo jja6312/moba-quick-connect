@@ -149,6 +149,32 @@ def run_case(exe, root, kind, shared, *, folder=r'Clients\Nested', bookmark_over
             except Exception as exc:
                 result['captureError'] = str(exc)
         listener.close();decoy_listener.close()
+        # Dismiss only this fixture's credential dialog, without entering any
+        # credentials, then let Moba clean up its own X/Unix helper processes.
+        try:
+            import ctypes
+            from ctypes import wintypes as W
+            api=ctypes.WinDLL('user32');cb=ctypes.WINFUNCTYPE(W.BOOL,W.HWND,W.LPARAM)
+            api.EnumWindows.argtypes=[cb,W.LPARAM];api.EnumChildWindows.argtypes=[W.HWND,cb,W.LPARAM]
+            api.GetWindowThreadProcessId.argtypes=[W.HWND,ctypes.POINTER(W.DWORD)]
+            api.GetWindowTextW.argtypes=[W.HWND,W.LPWSTR,ctypes.c_int]
+            api.PostMessageW.argtypes=[W.HWND,W.UINT,W.WPARAM,W.LPARAM]
+            @cb
+            def dismiss(hwnd,_):
+                pid=W.DWORD();api.GetWindowThreadProcessId(hwnd,ctypes.byref(pid))
+                if pid.value in integration.matching_pids(target):
+                    @cb
+                    def cancel(child,_):
+                        value=ctypes.create_unicode_buffer(128);api.GetWindowTextW(child,value,len(value))
+                        if value.value.replace('&','').casefold()=='cancel':api.PostMessageW(child,0xf5,0,0)
+                        return True
+                    api.EnumChildWindows(hwnd,cancel,0)
+                return True
+            api.EnumWindows(dismiss,0);time.sleep(.2)
+            integration.request_normal_close(integration.matching_pids(target))
+            end=time.monotonic()+6
+            while integration.matching_pids(target) and time.monotonic()<end:time.sleep(.1)
+        except Exception:pass
         owned.update(integration.matching_pids(target))
         for pid in owned:
             subprocess.run(['taskkill', '/PID', str(pid), '/T', '/F'], capture_output=True)

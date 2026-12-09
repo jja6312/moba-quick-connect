@@ -138,6 +138,34 @@ def native_trees(hwnd):
     return user, pid.value, controls
 
 
+def focus_tree(user, main, control):
+    # Set focus in the target GUI's own input queue. This also works when
+    # Windows refuses foreground activation; no system-wide key is injected.
+    kernel = ctypes.WinDLL('kernel32')
+    kernel.GetCurrentThreadId.restype = W.DWORD
+    user.IsWindowEnabled.argtypes = [W.HWND]
+    user.AttachThreadInput.argtypes = [W.DWORD, W.DWORD, W.BOOL]
+    user.SetFocus.argtypes = [W.HWND]; user.SetFocus.restype = W.HWND
+    user.GetFocus.restype = W.HWND
+    user.PeekMessageW.argtypes = [ctypes.POINTER(W.MSG), W.HWND, W.UINT, W.UINT, W.UINT]
+    if not user.IsWindowEnabled(main):
+        raise ValueError('MobaXterm에 열린 확인창을 처리한 뒤 다시 열어주세요.')
+    pid = W.DWORD()
+    target_thread = user.GetWindowThreadProcessId(control, ctypes.byref(pid))
+    own_thread = kernel.GetCurrentThreadId()
+    message = W.MSG(); user.PeekMessageW(ctypes.byref(message), None, 0, 0, 0)
+    attached = own_thread != target_thread
+    if attached and not user.AttachThreadInput(own_thread, target_thread, True):
+        raise ValueError('MobaXterm 연결 목록을 활성화하지 못했습니다.')
+    try:
+        user.SetFocus(control)
+        if user.GetFocus() != control:
+            raise ValueError('MobaXterm 연결 목록에 초점을 맞추지 못했습니다.')
+    finally:
+        if attached:
+            user.AttachThreadInput(own_thread, target_thread, False)
+
+
 def open_bookmark(hwnd, row, *, roots=('User sessions', 'Sessions'), verify=lambda: True):
     wanted = tuple(part.casefold() for part in [*filter(None, row['folder'].split('\\')), row['name']])
     allowed = {root.casefold() for root in roots if root}
@@ -167,6 +195,7 @@ def open_bookmark(hwnd, row, *, roots=('User sessions', 'Sessions'), verify=lamb
             raise ValueError('MobaXterm에서 세션을 선택하지 못했습니다.')
         if tree.path(item) != path:
             raise ValueError('선택한 MobaXterm 세션이 바뀌었습니다.')
+        focus_tree(user, hwnd, control)
         # Sent (nonqueued) key events reach this control directly. Posted
         # keyboard events can be redirected by Delphi's application key preview.
         # Notify is asynchronous so RDP's credential dialog never blocks us.
