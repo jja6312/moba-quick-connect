@@ -37,7 +37,7 @@ def plan(applied, selected, excluded, *, enable):
         else:
             updated.add(key)
             # Explicitly selected imported sessions may not be managed yet.
-            previous.setdefault(key, row)
+            previous[key] = row
             desired.pop(key, None)
     desired = {key: row for key, row in desired.items() if key not in updated}
     return list(desired.values()), list(previous.values()), updated

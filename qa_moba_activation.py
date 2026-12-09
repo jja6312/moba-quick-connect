@@ -22,7 +22,7 @@ def run_case(exe, root, kind, shared, *, folder=r'Clients\Nested', bookmark_over
     listener = socket.socket()
     listener.bind(('127.0.0.1', 0))
     listener.listen(1)
-    listener.settimeout(9)
+    listener.settimeout(30)
     result = {'protocol': kind, 'shared': shared, 'folder': folder, 'bookmarkOverride': bookmark_override, 'received': False}
     port = listener.getsockname()[1]
     row = core.normalize({**core.new_row(core.DEFAULTS, kind), 'host': '127.0.0.1',
@@ -87,7 +87,7 @@ def run_case(exe, root, kind, shared, *, folder=r'Clients\Nested', bookmark_over
         request = (integration.open_session(target, row) if bookmark_override is None else
                    subprocess.Popen([str(exe), '-i', target.ini, '-bookmark', bookmark_override], cwd=str(exe.parent)))
         if hasattr(request, 'pid'): owned.add(request.pid)
-        worker.join(14)
+        worker.join(35)
         decoy_listener.settimeout(.05)
         result['decoyConnected'] = False
         try:

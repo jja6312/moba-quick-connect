@@ -23,6 +23,13 @@ class SessionStateTests(unittest.TestCase):
         self.assertIn(b'Data=opaque\xff', after)
         self.assertEqual(excluded, {state.identity(a)})
 
+    def test_pause_uses_refreshed_selection_instead_of_stale_apply_history(self):
+        old, current = row(), row(user='updated-in-Moba')
+        wanted, managed, _ = state.plan([old], [current], set(), enable=False)
+        raw = core.export_bytes([current])
+        result, _ = moba.reconcile_bookmarks(raw, wanted, managed)
+        self.assertNotIn(b'server=#', result)
+
     def test_resume_selected_keeps_other_paused_and_does_not_add_unregistered(self):
         a, b = row(), row(name='other')
         wanted, managed, excluded = state.plan([], [a], {state.identity(a), state.identity(b)}, enable=True)

@@ -87,6 +87,15 @@ class Tree:
             raise OSError('Native control result unavailable')
         return data.raw.decode('utf-16-le').split('\0', 1)[0]
 
+    def root_names(self):
+        item, seen = self.send(0x110a, 0), set()
+        while item:
+            if item in seen or len(seen) >= 2000:
+                raise ValueError('MobaXterm 목록의 최상위 폴더를 확인하지 못했습니다.')
+            seen.add(item)
+            yield self.text(item)
+            item = self.send(0x110a, 1, item)
+
     def nodes(self):
         stack = [(self.send(0x110a, 0), ())]  # TVGN_ROOT
         visited = set()
@@ -180,6 +189,8 @@ def open_bookmark(hwnd, row, *, roots=('User sessions', 'Sessions'), verify=lamb
         matches = []
         for control in controls:
             with Tree(user, control, pid) as tree:
+                if not any(name.casefold() in allowed for name in tree.root_names()):
+                    continue
                 for item, path in tree.nodes():
                     if matches_path(path, wanted, allowed):
                         matches.append((control, item, path))

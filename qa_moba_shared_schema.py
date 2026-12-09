@@ -135,7 +135,12 @@ def main():
             time.sleep(.6)
             current=dialogs(integration.matching_pids(target),hwnd);report['manager']=current
             if not current or 'shared' not in current[0]['text'].casefold():raise ValueError('Expected shared-session manager')
-            manager=current[0]['hwnd'];add=button(manager,{'add','add...'})
+            manager=current[0]['hwnd']
+            manage=button(manager,{'manage existing shared sessions'})
+            if manage:
+                click(manage);current=dialogs(integration.matching_pids(target),hwnd);report['manager']=current
+                manager=next(item['hwnd'] for item in current if 'shared' in item['text'].casefold())
+            add=button(manager,{'add','add...'})
             if not add:raise ValueError('No Add button')
             click(add);current=dialogs(integration.matching_pids(target),hwnd);report['editor']=current
             editor=next((item['hwnd'] for item in current if item['hwnd']!=manager and 'shared' in item['text'].casefold()),manager)
