@@ -425,7 +425,7 @@ class ConnectionRowHeader(QHeaderView):
 
     def paintSection(self, painter, rect, index):
         painter.save()
-        painter.fillRect(rect, themes.color(self, '#262334'))
+        painter.fillRect(rect, themes.color(self, '#232132'))
         painter.setPen(themes.color(self, '#a7a2bd'))
         if index % 2 == 0:
             painter.drawText(rect.adjusted(4, 0, -88, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, str(index // 2 + 1))
@@ -1895,6 +1895,7 @@ class MainWindow(QMainWindow):
             '\n\n확인을 누르면 입력한 경로를 유지하고 다음 단계로 진행합니다.\n찾지 못한 키 파일은 공유 파일·내보내기에 포함하지 않습니다.',
             QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel, self)
         dialog.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
         dialog.setDetailedText(details)
         if dialog.exec() != QMessageBox.StandardButton.Ok:
             return None
