@@ -53,6 +53,30 @@ def main():
             start([target.exe,'-i',target.ini,'-noX'])
             deadline=time.monotonic()+20
             while not integration.matching_pids(target) and time.monotonic()<deadline: time.sleep(.2)
+            time.sleep(3)
+            profiles=integration.running_moba()
+            user=ctypes.WinDLL('user32')
+            callback_type=ctypes.WINFUNCTYPE(W.BOOL,W.HWND,W.LPARAM)
+            user.EnumWindows.argtypes=[callback_type,W.LPARAM]
+            user.GetWindowThreadProcessId.argtypes=[W.HWND,ctypes.POINTER(W.DWORD)]
+            user.GetWindowTextW.argtypes=[W.HWND,W.LPWSTR,ctypes.c_int]
+            user.GetClassNameW.argtypes=[W.HWND,W.LPWSTR,ctypes.c_int]
+            user.GetWindowRect.argtypes=[W.HWND,ctypes.POINTER(W.RECT)]
+            user.GetWindow.argtypes=[W.HWND,W.UINT];user.GetWindow.restype=W.HWND
+            windows=[]
+            @callback_type
+            def inspect(hwnd,_):
+                pid=W.DWORD();user.GetWindowThreadProcessId(hwnd,ctypes.byref(pid))
+                if pid.value in {item[0] for item in profiles}:
+                    title=ctypes.create_unicode_buffer(512);kind=ctypes.create_unicode_buffer(256);bounds=W.RECT()
+                    user.GetWindowTextW(hwnd,title,len(title));user.GetClassNameW(hwnd,kind,len(kind));user.GetWindowRect(hwnd,ctypes.byref(bounds))
+                    windows.append({'pid':pid.value,'hwnd':hwnd,'title':title.value,'class':kind.value,'owner':user.GetWindow(hwnd,4),
+                                    'bounds':[bounds.left,bounds.top,bounds.right,bounds.bottom]})
+                return True
+            user.EnumWindows(inspect,0)
+            diagnostics={'profiles':profiles,'windows':windows,'target':target.to_dict()}
+            (output/'command-matrix.json').write_text(json.dumps(diagnostics,indent=2)+'\n')
+            print(json.dumps(diagnostics),flush=True)
             hwnd=integration.wait_for_window(target)
             user=ctypes.WinDLL('user32');user.ShowWindow.argtypes=[W.HWND,ctypes.c_int];user.SetForegroundWindow.argtypes=[W.HWND]
             user.ShowWindow(hwnd,9);user.ShowWindow(hwnd,9);user.SetForegroundWindow(hwnd)
