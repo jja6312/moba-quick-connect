@@ -22,6 +22,7 @@ import uuid
 
 import psutil
 import core
+import session_state
 
 
 def digest(raw):
@@ -402,7 +403,62 @@ def atomic_replace(path, before, after, backup_root):
     return str(backup)
 
 
-def register(target, rows, root, progress=lambda message: None, *, timeout=25, managed=None):
+def bookmark_records(raw):
+    records = {}
+    for name, start, end in sections(raw):
+        if not re.fullmatch(r'Bookmarks(?:_\d+)?', name, re.I):
+            continue
+        folder = section_values(raw, name).get('SubRep', '').casefold()
+        for line in raw[start:end].splitlines():
+            if b'=#' in line:
+                title, record = line.split(b'=', 1)
+                key = (folder, decode(title).casefold())
+                if key in records:
+                    raise ValueError('같은 폴더와 이름의 Moba 세션이 여러 개 있습니다. 기존 파일을 보존했습니다.')
+                records[key] = record
+    return records
+
+
+def resume_records(raw, rows, target, root):
+    """Restore native options from private snapshots only for unchanged rows."""
+    output = raw
+    for row in rows:
+        path = Path(root) / 'paused-records' / session_state.snapshot_name(target, row)
+        if not path.is_file():
+            continue
+        record = path.read_bytes()
+        if not same_connection(record, row):
+            continue  # The user edited this connection while it was paused.
+        # Replace only the matching generated record in its exact section.
+        for name, start, end in sections(output):
+            if not re.fullmatch(r'Bookmarks(?:_\d+)?', name, re.I):
+                continue
+            if section_values(output, name).get('SubRep', '').casefold() != row['folder'].casefold():
+                continue
+            at = start
+            for line in output[start:end].splitlines(keepends=True):
+                bare = line.rstrip(b'\r\n')
+                if b'=#' in bare:
+                    title, current = bare.split(b'=', 1)
+                    if decode(title).casefold() == row['name'].casefold() and same_connection(current, row):
+                        output = output[:at] + title + b'=' + record + line[len(bare):] + output[at+len(line):]
+                        break
+                at += len(line)
+    return output
+
+
+def open_session(target, row):
+    """Send a bookmark request to the verified, already-running native profile."""
+    row = core.normalize(row, check_keys=True)
+    if not matching_pids(target) or not active_view_contains(target, [row]):
+        raise ValueError('복원된 MobaXterm 세션을 확인한 뒤 다시 열어주세요.')
+    bookmark = '\\'.join(part for part in (row['folder'], row['name']) if part)
+    # No shell expansion, launcher replacement, scratch profile or credentials.
+    return subprocess.Popen([target.exe, '-i', target.ini, '-bookmark', bookmark],
+                            shell=False, cwd=str(Path(target.exe).parent))
+
+
+def register(target, rows, root, progress=lambda message: None, *, timeout=25, managed=None, pause=None, resume=None):
     rows = core.validate_batch(rows, check_keys=True) if rows or managed is None else []
     if managed is not None:
         managed = core.validate_batch(managed) if managed else []
@@ -447,6 +503,19 @@ def register(target, rows, root, progress=lambda message: None, *, timeout=25, m
             progress("기존 세션에 추가합니다.")
             before = source.read_bytes()
             after, count = merger(before, rows)
+            if pause:
+                records = bookmark_records(before)
+                directory = Path(root) / 'paused-records'
+                directory.mkdir(parents=True, exist_ok=True)
+                for row in pause:
+                    record = records.get(session_state.identity(row))
+                    if record is not None:
+                        if not same_connection(record, row):
+                            raise ValueError('MobaXterm의 세션이 변경되었습니다. 다시 가져온 뒤 비활성화하세요.')
+                        core.Store(root)._atomic(directory / session_state.snapshot_name(target, row), record)
+            if resume:
+                present = bookmark_records(before)
+                after = resume_records(after, [row for row in resume if session_state.identity(row) not in present], target, root)
             backup = atomic_replace(source, before, after, Path(root) / "backups") if after != before else None
             restart(target)
             deadline = time.monotonic() + 20
