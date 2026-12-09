@@ -421,7 +421,10 @@ class ConnectionRowHeader(QHeaderView):
             toggle.setGeometry(34, y + 2, 86, max(26, height - 4))
             toggle.show()
         for index in set(self.toggles) - visible:
-            self.toggles.pop(index).deleteLater()
+            toggle = self.toggles.pop(index)
+            toggle.hide()
+            toggle.setEnabled(False)
+            toggle.deleteLater()
 
     def paintSection(self, painter, rect, index):
         painter.save()

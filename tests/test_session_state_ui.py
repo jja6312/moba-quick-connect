@@ -140,6 +140,13 @@ class SessionInterfaceTests(unittest.TestCase):
         self.assertTrue(toggle.isChecked())
         self.assertFalse(self.window.row_paused(row()))
 
+    def test_removed_rows_hide_their_toggles_before_deferred_widget_cleanup(self):
+        self.window.show(); self.app.processEvents()
+        old_toggle = self.window.grid.verticalHeader().toggles[1]
+        self.window.grid.set_rows([row()])
+        self.assertTrue(old_toggle.isHidden())
+        self.assertFalse(old_toggle.isEnabled())
+
     def test_missing_key_ok_continues_registration_and_keeps_local_path(self):
         missing = str(self.root/'missing.pem')
         self.window.grid.set_rows([row(key_path=missing)])
