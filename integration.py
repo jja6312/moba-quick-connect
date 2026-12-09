@@ -12,6 +12,7 @@ from ctypes import wintypes as W
 from dataclasses import asdict, dataclass
 import hashlib
 import locale
+import ntpath
 import os
 from pathlib import Path
 import re
@@ -59,6 +60,14 @@ def section_values(raw, section):
     return values
 
 
+def expand_moba_dirs(value):
+    for marker, variable in (('_LocalAppDataDir_', 'LOCALAPPDATA'), ('_ProfileDir_', 'USERPROFILE')):
+        directory = os.environ.get(variable)
+        if directory:
+            value = re.sub(re.escape(marker), lambda _: directory, value, flags=re.I)
+    return os.path.expandvars(os.path.expanduser(value))
+
+
 def shared_files(ini):
     raw = Path(ini).read_bytes()
     result = []
@@ -66,7 +75,11 @@ def shared_files(ini):
         if re.fullmatch(r"SharedSessions\d+", name, re.I):
             value = section_values(raw, name).get("FilePath", "")
             if value and "://" not in value:
-                result.append((name, Path(value)))
+                value = expand_moba_dirs(value)
+                if os.name != 'nt':
+                    value = value.replace('\\', os.sep)
+                path = Path(value)
+                result.append((name, path if path.is_absolute() else Path(ini).parent / path))
     return result
 
 
@@ -81,9 +94,13 @@ def same_connection(record, row):
         else:
             return False
         expected = tuple(row[f] for f in ("host", "port", "user", "key_path", "bastion_host", "bastion_port", "bastion_user", "bastion_key_path"))
+        actual, expected = list(actual), list(expected)
+        for field in (3, 7):
+            actual[field] = ntpath.normcase(ntpath.normpath(expand_moba_dirs(actual[field]))) if actual[field] else ''
+            expected[field] = ntpath.normcase(ntpath.normpath(expand_moba_dirs(expected[field]))) if expected[field] else ''
         # Empty unused gateway port/user fields are semantically irrelevant.
         if not expected[4]:
-            actual = actual[:4] + ("", "", "", "")
+            actual = actual[:4] + ["", "", "", ""]
         return actual == expected
     except (IndexError, ValueError, UnicodeError):
         return False
@@ -507,7 +524,7 @@ def resume_records(raw, rows, target, root):
 
 
 def open_session(target, row):
-    """Send a bookmark request to the verified, already-running native profile."""
+    """Select and open a bookmark in the verified, already-running native profile."""
     row = core.normalize(row, check_keys=True)
     if not matching_pids(target):
         raise ValueError('복원된 MobaXterm 세션을 확인한 뒤 다시 열어주세요.')
@@ -532,7 +549,8 @@ def open_session(target, row):
     raw = Path(target.ini).read_bytes()
     for section, _, _ in sections(raw):
         if re.fullmatch(r'SharedSessions\d+', section, re.I):
-            roots.append(section_values(raw, section).get('SessionName', ''))
+            settings = section_values(raw, section)
+            roots.append(settings.get('FolderName', settings.get('SessionName', '')))
     return moba_ui.open_bookmark(hwnd, row, roots=roots,
                                  verify=lambda: active_view_contains(target, [row]))
 

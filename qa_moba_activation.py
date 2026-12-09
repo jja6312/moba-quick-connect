@@ -34,15 +34,11 @@ def run_case(exe, root, kind, shared, *, folder=r'Clients\Nested', bookmark_over
     settings = b'[Misc]\r\nSingleInstance=1\r\nAllowMultiInstances=0\r\nConfirmExit=0\r\nX11DisplayMode=0\r\n'
     if shared:
         source.write_bytes(b'[SharedSettings]\r\nAllowedEditors=*\r\n' + raw)
-        schema_file=Path('qa/shared-schema.json')
-        schema=json.loads(schema_file.read_text()) if schema_file.exists() else {}
-        if schema.get('cleanExit') and schema.get('iniTemplate'):
-            template=schema['iniTemplate'].replace(schema['fixtureSource'],str(source.resolve()))
-            ini.write_bytes(template.encode('utf-8'))
-            result['nativeSharedSchema']=True
-        else:
-            settings += ('[SharedSessions0]\r\nSessionName=QC Shared\r\nFilePath=' + str(source) + '\r\n').encode()
-            ini.write_bytes(settings)
+        # Generated through Home 26.6's native Shared sessions manager.
+        settings += ('[SharedSessions0]\r\nFolderName=QC Shared\r\nFolderIcon=43\r\n'
+                     'RefreshInt=0\r\nBackendProto=0\r\nFilePath=' + str(source.resolve()) +
+                     '\r\nLogin=\r\nPort=0\r\nSshPrivKey=\r\nRemoteFilePath=\r\n').encode()
+        ini.write_bytes(settings)
     else:
         ini.write_bytes(settings + raw)
         source = ini
