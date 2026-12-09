@@ -3,6 +3,7 @@ import argparse
 import ctypes
 from ctypes import wintypes as W
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -13,7 +14,10 @@ import integration
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--exe',type=Path,required=True)
-    args=parser.parse_args();output=Path('qa/shared-schema.json');output.parent.mkdir(exist_ok=True)
+    args=parser.parse_args()
+    if os.environ.get('GITHUB_ACTIONS') != 'true':
+        raise SystemExit('Isolated GitHub CI desktop only')
+    output=Path('qa/shared-schema.json');output.parent.mkdir(exist_ok=True)
     report={}
     user=ctypes.WinDLL('user32',use_last_error=True)
     cb=ctypes.WINFUNCTYPE(W.BOOL,W.HWND,W.LPARAM)
@@ -60,7 +64,7 @@ def main():
         return values
     def click(hwnd): user.PostMessageW(hwnd,0xf5,0,0);time.sleep(.4)
     def button(dialog, wanted):
-        return next((item['hwnd'] for item in children(dialog) if item['text'].replace('&','').strip().casefold() in wanted and 'button' in item['class'].casefold()),None)
+        return next((item['hwnd'] for item in children(dialog) if item['text'].replace('&','').strip().casefold() in wanted and ('button' in item['class'].casefold() or 'btn' in item['class'].casefold())),None)
     with tempfile.TemporaryDirectory(prefix='qc-native-schema-') as temporary:
         root=Path(temporary).resolve();ini=root/'Moba.ini';source=root/'source.mxtsessions'
         row=core.normalize({**core.new_row(core.DEFAULTS),'name':'QC Schema','host':'127.0.0.1','port':'1'})
@@ -71,9 +75,28 @@ def main():
         try:
             hwnd=integration.wait_for_window(target);owned.update(integration.matching_pids(target))
             items=menus(user.GetMenu(hwnd));report['sharedMenus']=[item for item in items if 'shared' in ' '.join(item['path']).casefold()]
-            entry=next(item for item in report['sharedMenus'] if 'manage' in ' '.join(item['path']).casefold())
-            user.PostMessageW(hwnd,0x111,entry['id'],0);time.sleep(.6)
+            if report['sharedMenus']:
+                entry=next(item for item in report['sharedMenus'] if 'manage' in ' '.join(item['path']).casefold())
+                user.PostMessageW(hwnd,0x111,entry['id'],0)
+            else:
+                # CI-owned 96-DPI default Moba layout, verified in the captures.
+                # The product uses exact control handles and never this route.
+                user.SetWindowPos.argtypes=[W.HWND,W.HWND,ctypes.c_int,ctypes.c_int,ctypes.c_int,ctypes.c_int,W.UINT]
+                user.ClientToScreen.argtypes=[W.HWND,ctypes.POINTER(W.POINT)]
+                user.WindowFromPoint.argtypes=[W.POINT];user.WindowFromPoint.restype=W.HWND
+                user.GetForegroundWindow.restype=W.HWND
+                user.SetWindowPos(hwnd,W.HWND(-1),0,0,0,0,0x43);time.sleep(.2)
+                point=W.POINT(330,10);user.ClientToScreen(hwnd,ctypes.byref(point))
+                pointed=user.WindowFromPoint(point);owner=W.DWORD();user.GetWindowThreadProcessId(pointed,ctypes.byref(owner))
+                if owner.value not in integration.matching_pids(target):raise ValueError('CI menu click is outside owned Moba')
+                user.SetCursorPos(point.x,point.y);user.mouse_event(2,0,0,0,0);user.mouse_event(4,0,0,0,0);time.sleep(.2)
+                for key in (0x4d,0x0d):
+                    owner=W.DWORD();user.GetWindowThreadProcessId(user.GetForegroundWindow(),ctypes.byref(owner))
+                    if owner.value not in integration.matching_pids(target):raise ValueError('CI keyboard target changed')
+                    user.keybd_event(key,0,0,0);user.keybd_event(key,0,2,0);time.sleep(.2)
+            time.sleep(.6)
             current=dialogs(integration.matching_pids(target),hwnd);report['manager']=current
+            if not current or 'shared' not in current[0]['text'].casefold():raise ValueError('Expected shared-session manager')
             manager=current[0]['hwnd'];add=button(manager,{'add','add...'})
             if not add:raise ValueError('No Add button')
             click(add);current=dialogs(integration.matching_pids(target),hwnd);report['editor']=current

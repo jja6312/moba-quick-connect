@@ -86,18 +86,6 @@ class Tree:
             raise OSError('Native control result unavailable')
         return data.raw.decode('utf-16-le').split('\0', 1)[0]
 
-    def rectangle(self, item):
-        raw = struct.pack('<I' if self.bits == 32 else '<Q', item).ljust(16, b'\0')
-        count = ctypes.c_size_t()
-        if not self.kernel.WriteProcessMemory(self.process, self.address, raw, len(raw), ctypes.byref(count)):
-            raise OSError('Native item rectangle query failed')
-        if not self.send(0x1104, 1, self.address):  # TVM_GETITEMRECT, text bounds
-            raise ValueError('MobaXterm 세션의 위치를 확인하지 못했습니다.')
-        result = ctypes.create_string_buffer(16)
-        if not self.kernel.ReadProcessMemory(self.process, self.address, result, 16, ctypes.byref(count)):
-            raise OSError('Native item rectangle unavailable')
-        return struct.unpack('<iiii', result.raw)
-
     def nodes(self):
         stack = [(self.send(0x110a, 0), ())]  # TVGN_ROOT
         visited = set()
@@ -135,7 +123,7 @@ def native_trees(hwnd):
     user.GetWindowThreadProcessId.argtypes = [W.HWND, ctypes.POINTER(W.DWORD)]
     user.SendMessageTimeoutW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM, W.UINT, W.UINT, ctypes.POINTER(ctypes.c_size_t)]
     user.SendMessageTimeoutW.restype = W.LPARAM
-    user.PostMessageW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
+    user.SendNotifyMessageW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
     pid = W.DWORD(); user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     controls = []
     @callback_type
@@ -179,19 +167,10 @@ def open_bookmark(hwnd, row, *, roots=('User sessions', 'Sessions'), verify=lamb
             raise ValueError('MobaXterm에서 세션을 선택하지 못했습니다.')
         if tree.path(item) != path:
             raise ValueError('선택한 MobaXterm 세션이 바뀌었습니다.')
-        tree.send(0x1114, 0, item)  # TVM_ENSUREVISIBLE
-        left, top, right, bottom = tree.rectangle(item)
-        user.GetClientRect.argtypes = [W.HWND, ctypes.POINTER(W.RECT)]
-        client = W.RECT()
-        if not user.GetClientRect(control, ctypes.byref(client)):
-            raise OSError('Native tree bounds unavailable')
-        x, y = max(2, min(left + 4, client.right - 2)), (top + bottom) // 2
-        if not (0 <= x < client.right and 0 <= y < client.bottom and x < 32768 and y < 32768):
-            raise ValueError('선택한 MobaXterm 세션이 화면에 표시되지 않았습니다.')
-        point = x | (y << 16)
-        # A normal double-click sent only to this control, without moving the
-        # system cursor or sending a key to another application's focused field.
-        for message, buttons in ((0x201, 1), (0x202, 0), (0x203, 1), (0x202, 0)):
-            if not user.PostMessageW(control, message, buttons, point):
-                raise ValueError('MobaXterm 세션 열기 요청을 전달하지 못했습니다.')
+        # Sent (nonqueued) key events reach this control directly. Posted
+        # keyboard events can be redirected by Delphi's application key preview.
+        # Notify is asynchronous so RDP's credential dialog never blocks us.
+        if not user.SendNotifyMessageW(control, 0x100, 13, 0x001c0001):
+            raise ValueError('MobaXterm 세션 열기 요청을 전달하지 못했습니다.')
+        user.SendNotifyMessageW(control, 0x101, 13, 0xc01c0001)
     return {'nativeTreeSelection': True}
