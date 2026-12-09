@@ -5,6 +5,7 @@ non-executable buffer allocated for this query in the control's process. Only
 that buffer is read; application memory and credential stores aren't inspected.
 """
 import ctypes
+from contextlib import contextmanager
 from ctypes import wintypes as W
 import os
 import struct
@@ -138,6 +139,7 @@ def native_trees(hwnd):
     return user, pid.value, controls
 
 
+@contextmanager
 def focus_tree(user, main, control):
     # Set focus in the target GUI's own input queue. This also works when
     # Windows refuses foreground activation; no system-wide key is injected.
@@ -161,6 +163,7 @@ def focus_tree(user, main, control):
         user.SetFocus(control)
         if user.GetFocus() != control:
             raise ValueError('MobaXterm 연결 목록에 초점을 맞추지 못했습니다.')
+        yield
     finally:
         if attached:
             user.AttachThreadInput(own_thread, target_thread, False)
@@ -195,11 +198,14 @@ def open_bookmark(hwnd, row, *, roots=('User sessions', 'Sessions'), verify=lamb
             raise ValueError('MobaXterm에서 세션을 선택하지 못했습니다.')
         if tree.path(item) != path:
             raise ValueError('선택한 MobaXterm 세션이 바뀌었습니다.')
-        focus_tree(user, hwnd, control)
-        # Sent (nonqueued) key events reach this control directly. Posted
-        # keyboard events can be redirected by Delphi's application key preview.
-        # Notify is asynchronous so RDP's credential dialog never blocks us.
-        if not user.SendNotifyMessageW(control, 0x100, 13, 0x001c0001):
-            raise ValueError('MobaXterm 세션 열기 요청을 전달하지 못했습니다.')
-        user.SendNotifyMessageW(control, 0x101, 13, 0xc01c0001)
+        with focus_tree(user, hwnd, control):
+            # Dispatch directly while the exact control owns focus. A native
+            # RDP password dialog can keep its handler open; that timeout is an
+            # accepted open request, with no credential entry or forced close.
+            result = ctypes.c_size_t()
+            ctypes.set_last_error(0)
+            accepted = user.SendMessageTimeoutW(control, 0x100, 13, 0x001c0001, 3, 1200, ctypes.byref(result))
+            if not accepted and ctypes.get_last_error() not in (0, 1460):
+                raise ValueError('MobaXterm 세션 열기 요청을 전달하지 못했습니다.')
+            user.SendNotifyMessageW(control, 0x101, 13, 0xc01c0001)
     return {'nativeTreeSelection': True}

@@ -95,8 +95,20 @@ def main():
             config=next((item['hwnd'] for item in visible if 'configuration' in item['text'].casefold()),None)
             shared_button=next((item['hwnd'] for item in children(config) if 'shared' in item['text'].casefold() and ('button' in item['class'].casefold() or 'btn' in item['class'].casefold())),None) if config else None
             items=menus(user.GetMenu(hwnd));report['sharedMenus']=[item for item in items if 'shared' in ' '.join(item['path']).casefold()]
+            panels=([item for item in children(config) if item['class'].casefold().endswith('panel') and 200<item['bounds'][2]-item['bounds'][0]<400 and 140<item['bounds'][3]-item['bounds'][1]<200] if config else [])
             if shared_button:
                 click(shared_button)
+            elif panels:
+                # The documented General-tab action is a graphic control in
+                # this native panel, not a separate HWND. Isolated CI only.
+                panel=panels[0]['hwnd'];point=W.POINT(80,110)
+                user.ClientToScreen.argtypes=[W.HWND,ctypes.POINTER(W.POINT)]
+                user.WindowFromPoint.argtypes=[W.POINT];user.WindowFromPoint.restype=W.HWND
+                user.ClientToScreen(panel,ctypes.byref(point))
+                report['generalPanelPoint']=[point.x,point.y]
+                if user.WindowFromPoint(point)!=panel:raise ValueError('CI graphic action target changed')
+                user.SetCursorPos(point.x,point.y);user.mouse_event(2,0,0,0,0);user.mouse_event(4,0,0,0,0)
+                time.sleep(.4)
             elif report['sharedMenus']:
                 entry=next(item for item in report['sharedMenus'] if 'manage' in ' '.join(item['path']).casefold())
                 user.PostMessageW(hwnd,0x111,entry['id'],0)
@@ -108,7 +120,7 @@ def main():
                 user.WindowFromPoint.argtypes=[W.POINT];user.WindowFromPoint.restype=W.HWND
                 user.GetForegroundWindow.restype=W.HWND
                 user.SetWindowPos(hwnd,W.HWND(-1),0,0,0,0,0x43);time.sleep(.2)
-                point=W.POINT(330,10);user.ClientToScreen(hwnd,ctypes.byref(point))
+                point=W.POINT(330,-10);user.ClientToScreen(hwnd,ctypes.byref(point))
                 report['menuPoint']=[point.x,point.y];report['mainInfo']=info(hwnd)
                 pointed=user.WindowFromPoint(point);owner=W.DWORD();user.GetWindowThreadProcessId(pointed,ctypes.byref(owner))
                 if owner.value not in integration.matching_pids(target):raise ValueError('CI menu click is outside owned Moba')
@@ -127,7 +139,7 @@ def main():
             if not add:raise ValueError('No Add button')
             click(add);current=dialogs(integration.matching_pids(target),hwnd);report['editor']=current
             editor=next((item['hwnd'] for item in current if item['hwnd']!=manager and 'shared' in item['text'].casefold()),manager)
-            fields=sorted([item for item in children(editor) if item['class'].casefold() in ('tedit','tmaskedit') and not item['text'].isdigit()],key=lambda item:(item['bounds'][1],item['bounds'][0]))
+            fields=sorted([item for item in children(editor) if item['class'].casefold() in ('tedit','tmaskedit','tsedit','tsmaskedit','tsfilenameedit','tsdirectoryedit') and not item['text'].isdigit()],key=lambda item:(item['bounds'][1],item['bounds'][0]))
             if len(fields)!=2:raise ValueError('Expected two local-file editor fields')
             for item,value in zip(fields,('QC Shared',str(source))):
                 result=ctypes.c_size_t();buffer=ctypes.create_unicode_buffer(value)
