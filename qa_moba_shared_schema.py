@@ -73,7 +73,7 @@ def main():
         source.write_bytes(b'[SharedSettings]\r\nAllowedEditors=*\r\n'+core.export_bytes([row]))
         ini.write_bytes(b'[Misc]\r\nSingleInstance=1\r\nAllowMultiInstances=0\r\nConfirmExit=0\r\n')
         target=integration.Target(str(args.exe.resolve()),str(ini),str(ini))
-        process=subprocess.Popen([str(args.exe),'-i',str(ini),'-noX']);owned={process.pid}
+        process=subprocess.Popen([str(args.exe),'-i',str(ini),'-config','-noX']);owned={process.pid}
         try:
             hwnd=integration.wait_for_window(target);owned.update(integration.matching_pids(target))
             import moba_ui
@@ -90,8 +90,14 @@ def main():
                 if time.monotonic()>deadline:raise ValueError('Native main tree not ready')
                 time.sleep(.2)
             time.sleep(5)
+            visible=dialogs(integration.matching_pids(target),hwnd)
+            report['configuration']=visible
+            config=next((item['hwnd'] for item in visible if 'configuration' in item['text'].casefold()),None)
+            shared_button=next((item['hwnd'] for item in children(config) if 'shared' in item['text'].casefold() and ('button' in item['class'].casefold() or 'btn' in item['class'].casefold())),None) if config else None
             items=menus(user.GetMenu(hwnd));report['sharedMenus']=[item for item in items if 'shared' in ' '.join(item['path']).casefold()]
-            if report['sharedMenus']:
+            if shared_button:
+                click(shared_button)
+            elif report['sharedMenus']:
                 entry=next(item for item in report['sharedMenus'] if 'manage' in ' '.join(item['path']).casefold())
                 user.PostMessageW(hwnd,0x111,entry['id'],0)
             else:
@@ -120,7 +126,7 @@ def main():
             manager=current[0]['hwnd'];add=button(manager,{'add','add...'})
             if not add:raise ValueError('No Add button')
             click(add);current=dialogs(integration.matching_pids(target),hwnd);report['editor']=current
-            editor=next(item['hwnd'] for item in current if item['hwnd']!=manager)
+            editor=next((item['hwnd'] for item in current if item['hwnd']!=manager and 'shared' in item['text'].casefold()),manager)
             fields=sorted([item for item in children(editor) if item['class'].casefold() in ('tedit','tmaskedit') and not item['text'].isdigit()],key=lambda item:(item['bounds'][1],item['bounds'][0]))
             if len(fields)!=2:raise ValueError('Expected two local-file editor fields')
             for item,value in zip(fields,('QC Shared',str(source))):
@@ -131,6 +137,9 @@ def main():
             click(ok);report['afterEditor']=dialogs(integration.matching_pids(target),hwnd)
             save=button(manager,{'ok','save','save and apply','close'})
             if save:click(save)
+            if config:
+                config_ok=button(config,{'ok','save and apply'})
+                if config_ok:click(config_ok)
             integration.request_normal_close(integration.matching_pids(target))
             deadline=time.monotonic()+10
             while integration.matching_pids(target) and time.monotonic()<deadline:time.sleep(.1)
