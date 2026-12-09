@@ -45,7 +45,9 @@ def absolute_reference(value, base):
         if not root:
             raise ValueError('사용자 폴더의 키 경로를 확인할 수 없습니다.')
         value = ntpath.join(root, profile[1])
-    value = os.path.expandvars(os.path.expanduser(value))
+    value = integration.expand_moba_dirs(value)
+    if os.name != 'nt' and Path(value).is_absolute():
+        value = value.replace('\\', os.sep)
     if '://' in value:
         raise ValueError('외부 주소의 공유 세션은 내려받은 파일을 직접 선택하세요.')
     if ntpath.isabs(value) or Path(value).is_absolute():
@@ -74,6 +76,8 @@ def read_snapshot(path):
     for section, _, _ in integration.sections(raw):
         if re.fullmatch(r'SharedSessions\d+', section, re.I):
             values = {k.casefold(): v for k, v in integration.section_values(raw, section).items()}
+            if values.get('backendproto', '0') not in ('', '0'):
+                raise ValueError('외부 주소의 공유 세션은 내려받은 파일을 직접 선택하세요.')
             if values.get('filepath'):
                 paths.append(Path(absolute_reference(values['filepath'], root.parent)))
     rows, sources, seen_paths, total, skipped = [], {}, set(), 0, 0

@@ -1,10 +1,9 @@
-Import saved sessions from the current MobaXterm profile into the shared connection file.
+MobaXterm 무료 버전에서 자주 쓰지 않는 연결을 Quick Connect에 보관하고, 저장 세션 목록에서만 잠시 제거할 수 있습니다.
 
-- Preview personal SSH/RDP sessions and configured local shared session files, or select an INI/session file manually.
-- Choose **Overwrite current list** or **Import missing connections only**.
-- When both the IP and key filename match, choose **Keep existing**, **Use Moba information**, or **Keep both**. The key directory does not affect that comparison.
-- Review name collisions separately; keeping both adds a suffix only when needed. Cancelling leaves the original list intact.
-- Verify source/shared file snapshots before applying and retain the previous input for recovery.
-- Importing connection paths never authorizes new key uploads; key sharing requires a separate choice.
+- 선택한 연결 **비활성화**: 공유 파일은 유지하고 이 PC의 Moba 목록에서 제거합니다.
+- **활성화 후 열기**: 저장 세션을 복원하고 해당 연결을 엽니다.
+- 비활성 행에 보관 표시, 여러 행 선택, 재시작 후 상태 복원, 전체 반영 시 제외.
+- 원래 Moba 세션 옵션의 기기별 복구 사본, 외부 변경 검사, 정상 종료 및 기존 공유 실행기 절차 유지.
+- FoldTerm 공유 형식과 기존 11개 연결 필드는 유지됩니다.
 
-MobaXterm source files remain unchanged. Import does not close MobaXterm, connect to servers, or publish sessions back to it automatically. The shared document remains compatible with FoldTerm.
+Install.cmd를 실행하면 1.8.0을 설치합니다. 이전 트레이 앱은 정상 종료한 뒤 새 버전을 실행하세요. Windows 자동 시작은 Optional의 별도 선택입니다.

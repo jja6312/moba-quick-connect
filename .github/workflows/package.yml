@@ -20,9 +20,11 @@ jobs:
       - run: python qa_render.py qa/screens
       - run: python qa_shared.py qa/shared
       - run: python qa_moba_import.py qa/moba-import
+      - run: python qa_session_state.py qa/session-state
       - name: Verify packaged application and installer
         run: python verify_package.py
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: windows-package
           path: |

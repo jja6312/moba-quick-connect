@@ -18,7 +18,7 @@ def main():
     source_exe = root / 'dist' / core.VERSION / 'MobaQuickConnect.exe'
     archive = CArchiveReader(str(source_exe))
     pyz = archive.open_embedded_archive('PYZ.pyz')
-    for module in ('shared_file', 'portable', 'integration', 'moba_import', 'themes', 'key_picker', 'core'):
+    for module in ('shared_file', 'portable', 'integration', 'moba_import', 'session_state', 'moba_ui', 'themes', 'key_picker', 'core'):
         assert module in pyz.toc, module
     with tempfile.TemporaryDirectory(prefix='moba-shared-verify-') as temporary:
         base = Path(temporary)

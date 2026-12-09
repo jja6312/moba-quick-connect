@@ -25,6 +25,7 @@ import portable
 import themes
 import shared_file
 import moba_import
+import session_state
 from windows import ScopedHotkey, discover_moba, reveal_window
 from key_picker import KeyLibrary, KeyPicker, FavoriteKeysDialog
 
@@ -416,6 +417,7 @@ class ConnectionRowHeader(QHeaderView):
 
 class ConnectionGrid(QTableWidget):
     bastionVisibilityChanged = Signal(bool)
+    rowsEdited = Signal(object, object)
     MAIN_FIELDS = ("name", "host", "protocol", *core.FIELDS[3:7])
     JUMP_FIELDS = (None, "bastion_host", None, "bastion_user", "bastion_port", "bastion_key_path", None)
     FULL_FIELDS = (*MAIN_FIELDS, *core.FIELDS[7:])
@@ -426,6 +428,7 @@ class ConnectionGrid(QTableWidget):
         self.key_library = key_library
         self.protocol = protocol
         self.history = []
+        self.is_paused = lambda row: False
         self.mutating = False
         self.drag_seed = None
         self.drag_target = None
@@ -456,7 +459,7 @@ class ConnectionGrid(QTableWidget):
         self.setVerticalHeader(ConnectionRowHeader(self))
         self.verticalHeader().setDefaultSectionSize(30)
         self.verticalHeader().setMinimumSectionSize(26)
-        self.verticalHeader().setFixedWidth(32)
+        self.verticalHeader().setFixedWidth(68)
         self.horizontalHeader().setStretchLastSection(False)
         self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.itemChanged.connect(self.on_item_changed)
@@ -595,6 +598,26 @@ class ConnectionGrid(QTableWidget):
         self.mutating = False
         self.previous = self.rows()
         self.bastionVisibilityChanged.emit(bool(rows) and len(self.expanded_rows) == len(rows))
+        self.refresh_states()
+
+    def refresh_states(self):
+        previous = self.mutating
+        self.mutating = True
+        try:
+            for index, row in enumerate(self.rows()):
+                paused = self.is_paused(row)
+                header = self.verticalHeaderItem(index * 2)
+                header.setText(f'{index + 1} 보관' if paused else str(index + 1))
+                header.setToolTip('비활성: 이 PC의 MobaXterm 목록에서 제외됩니다.' if paused else 'MobaXterm 반영 대상')
+                for layer in (0, 1):
+                    for col in range(self.columnCount()):
+                        item = self.item(index * 2 + layer, col)
+                        font = item.font()
+                        if font.italic() != paused:
+                            font.setItalic(paused)
+                            item.setFont(font)
+        finally:
+            self.mutating = previous
 
     def append_rows(self, count=1, *, record=True):
         if self.logical_count() + count > 2000:
@@ -625,7 +648,9 @@ class ConnectionGrid(QTableWidget):
                 fresh[f] = old[f]
             rows[item.row() // 2] = fresh
             self.set_rows(rows)
+        self.rowsEdited.emit(self.previous, self.rows())
         self.previous = self.rows()
+        self.refresh_states()
 
     def paste_text(self, text):
         matrix = core.parse_clipboard(text)
@@ -997,14 +1022,26 @@ class RegistrationWorker(QObject):
     finished = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, target, rows, root, managed=None):
+    def __init__(self, target, rows, root, managed=None, operation=None):
         super().__init__()
         self.target, self.rows, self.root = target, rows, root
         self.managed = managed
+        self.operation = operation
 
     def run(self):
         try:
-            result = integration.register(self.target, self.rows, self.root, self.progress.emit, managed=self.managed)
+            options = {}
+            if self.operation:
+                options['resume' if self.operation['enable'] else 'pause'] = self.operation['selected']
+            result = integration.register(self.target, self.rows, self.root, self.progress.emit, managed=self.managed, **options)
+            if self.operation and self.operation['enable']:
+                result['open_requested'] = 0
+                try:
+                    for row in self.operation['selected']:
+                        integration.open_session(self.target, row)
+                        result['open_requested'] += 1
+                except (OSError, ValueError) as exc:
+                    result['open_error'] = str(exc)
             self.finished.emit(result)
         except Exception as exc:
             self.failed.emit(str(exc))
@@ -1136,6 +1173,7 @@ class MainWindow(QMainWindow):
         self.quitting = False
         self.hotkey = None
         self.registration_thread = None
+        self.registration_operation = None
         self.moba_reviewing = False
         self.workspace = None
         self.shared_error = ''
@@ -1279,10 +1317,21 @@ class MainWindow(QMainWindow):
         controls.addWidget(self.bastion_rows)
         outer.addLayout(controls)
         self.grid = ConnectionGrid(lambda: self.store.profile, lambda: self.bulk_protocol.currentText(), key_library=self.key_library)
+        self.grid.is_paused = self.row_paused
+        self.grid.rowsEdited.connect(self.migrate_paused_name)
         self.grid.bastionVisibilityChanged.connect(self.sync_bastion_button)
         self.grid.set_details(self.details.isChecked())
         self.grid.setAccessibleName("일괄 연결 입력 표")
         outer.addWidget(self.grid, 1)
+        sessions = QHBoxLayout()
+        self.pause_action = button('비활성화', lambda: self.change_sessions(enable=False))
+        self.pause_action.setToolTip('선택한 연결을 보관하고 MobaXterm 저장 목록에서만 제거합니다.')
+        sessions.addWidget(self.pause_action)
+        self.resume_action = button('활성화 후 열기', lambda: self.change_sessions(enable=True))
+        self.resume_action.setToolTip('선택한 연결을 MobaXterm에 복원하고 세션을 엽니다.')
+        sessions.addWidget(self.resume_action)
+        sessions.addWidget(label('선택한 연결에 적용 · 보관 상태는 이 PC에 저장', 'muted'), 1)
+        outer.addLayout(sessions)
         hints = QHBoxLayout()
         hints.addWidget(label("Enter 다음 행   Alt+Enter Bastion   ← 행 선택   Shift+↑↓ 여러 행 선택", "muted"), 1)
         outer.addLayout(hints)
@@ -1314,6 +1363,9 @@ class MainWindow(QMainWindow):
         self.shared_save.setEnabled(bool(bound))
         self.shared_save.setText('비교 후 저장' if self.shared_error else '저장')
         self.bulk_action.setText('MobaXterm 반영' if bound else '일괄 추가')
+        self.pause_action.setEnabled(bool(bound) and self.registration_thread is None)
+        self.resume_action.setEnabled(bool(bound) and self.registration_thread is None)
+        self.grid.refresh_states()
 
     def retain_shared_draft(self):
         if self.workspace and self.workspace.path:
@@ -1757,7 +1809,67 @@ class MainWindow(QMainWindow):
         self.status.setVisible(bool(text))
         self.status.setStyleSheet('color:' + themes.color(self, '#ffb1c8' if error else '#b9afd0').name() + ';')
 
-    def start_registration(self, rows):
+    def paused_identities(self):
+        if self.workspace and self.workspace.path:
+            return session_state.disabled(self.store, self.workspace.path)
+        return set()
+
+    def row_paused(self, row):
+        try:
+            return session_state.identity(row) in self.paused_identities()
+        except ValueError:
+            return False
+
+    def migrate_paused_name(self, before, after):
+        if not self.workspace or not self.workspace.path or len(before) != len(after):
+            return
+        excluded = self.paused_identities()
+        updated = set(excluded)
+        for old, new in zip(before, after):
+            try:
+                old_key, new_key = session_state.identity(old), session_state.identity(new)
+                if old_key in excluded and old_key != new_key:
+                    updated.discard(old_key)
+                    updated.add(new_key)
+            except ValueError:
+                continue
+        if updated != excluded:
+            self.perform(lambda: session_state.save_disabled(self.store, self.workspace.path, updated))
+
+    def change_sessions(self, *, enable):
+        def action():
+            if self.registration_thread is not None:
+                raise ValueError('진행 중인 MobaXterm 반영이 끝난 뒤 다시 시도하세요.')
+            if not self.workspace or not self.workspace.path:
+                raise ValueError('공유 파일을 열거나 새로 만든 뒤 연결을 선택하세요.')
+            self.grid.commit_editor()
+            indices = sorted({i.row() // 2 for i in self.grid.selectedIndexes()})
+            if not indices:
+                raise ValueError('표에서 적용할 연결을 먼저 선택하세요.')
+            selected = core.validate_batch([self.grid.rows()[i] for i in indices], check_keys=enable)
+            if not enable:
+                selected = [row for row in selected if not self.row_paused(row)]
+            if not selected:
+                self.set_status('접속 IP가 있는 연결을 선택하세요.' if enable else '선택한 연결이 비어 있거나 이미 비활성 상태입니다.')
+                return
+            reviewed = copy.deepcopy(selected)
+            if not self.save_shared(manual=True):
+                return
+            current = {session_state.identity(r): r for r in shared_file.clean(self.grid.rows())}
+            if any(current.get(session_state.identity(row)) != row for row in reviewed):
+                raise ValueError('공유 파일에서 선택한 연결이 바뀌었습니다. 내용을 확인하고 다시 선택하세요.')
+            title = '활성화 후 열기' if enable else '비활성화'
+            message = (f'선택한 {len(selected)}개 연결을 MobaXterm에 복원하고 열까요?' if enable else
+                       f'선택한 {len(selected)}개 연결을 MobaXterm 저장 목록에서 제거할까요?\n연결 정보는 공유 파일에 보관됩니다.')
+            message += '\n\n목록을 갱신하기 위해 MobaXterm을 정상 종료한 뒤 다시 엽니다. 작업 중인 연결을 먼저 마무리하세요.'
+            if not self.dry_run and QMessageBox.question(self, title, message,
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
+            self.start_registration([], operation={'enable': enable, 'selected': selected})
+        self.perform(action)
+
+    def start_registration(self, rows, *, operation=None):
         if self.registration_thread is not None:
             self.set_status("세션 추가가 진행 중입니다.")
             return
@@ -1765,12 +1877,17 @@ class MainWindow(QMainWindow):
         if not bound and not self.dry_run:
             raise ValueError('공유 파일을 열거나 새로 만든 뒤 MobaXterm에 반영하세요.')
         if self.dry_run:
+            if operation:
+                rows, _, excluded = session_state.plan(self.workspace.applied, operation['selected'],
+                                                        self.paused_identities(), enable=operation['enable'])
+                session_state.save_disabled(self.store, self.workspace.path, excluded)
             if bound:
                 self.workspace.applied = copy.deepcopy(rows)
                 self.workspace.remember(self.grid.rows())
             elif rows:
                 self.store.add(rows)
             self.set_status(f"{len(rows)}개 세션을 추가했습니다.")
+            self.grid.refresh_states()
             return
         preferred = getattr(self.hotkey, "last_moba_pid", None)
         target = integration.find_target(self.store.state["moba_exe"], self.store.state.get("moba_target"), preferred)
@@ -1780,19 +1897,28 @@ class MainWindow(QMainWindow):
             old = existing.get((row["folder"].casefold(), row["name"].casefold()))
             if old and old != row and not bound:
                 raise ValueError(f"{row['name']}: 같은 이름의 등록 기록이 있습니다.")
-        self.bulk_action.setEnabled(False)
-        self.set_status("기존 MobaXterm에 추가합니다.")
-        thread = QThread(self)
         managed = None
         if bound:
             saved_target = self.workspace.applied_target
             same_target = saved_target and all(core.key_identity(saved_target[k]) == core.key_identity(target.to_dict()[k])
                                                for k in ('ini', 'session_file'))
             managed = copy.deepcopy(self.workspace.applied) if same_target else []
-        worker = RegistrationWorker(target, rows, self.store.root, managed)
+        if operation:
+            rows, managed, excluded = session_state.plan(managed or [], operation['selected'],
+                                                        self.paused_identities(), enable=operation['enable'])
+            operation = {**operation, 'excluded': excluded}
+        self.bulk_action.setEnabled(False)
+        self.pause_action.setEnabled(False)
+        self.resume_action.setEnabled(False)
+        self.grid.setEnabled(False)
+        self.centralWidget().setEnabled(False)
+        self.set_status('MobaXterm 저장 목록을 갱신합니다.')
+        thread = QThread(self)
+        worker = RegistrationWorker(target, rows, self.store.root, managed, operation)
         worker.moveToThread(thread)
         self.registration_thread, self.registration_worker = thread, worker
         self.registration_rows = copy.deepcopy(rows)
+        self.registration_operation = operation
         thread.started.connect(worker.run)
         worker.progress.connect(self.set_status)
         worker.finished.connect(self.registration_finished)
@@ -1805,6 +1931,9 @@ class MainWindow(QMainWindow):
     def registration_finished(self, result):
         try:
             self.store.state["moba_target"] = result["target"]
+            operation = self.registration_operation
+            if operation:
+                session_state.save_disabled(self.store, self.workspace.path, operation['excluded'])
             if self.workspace and self.workspace.path:
                 self.workspace.applied = copy.deepcopy(self.registration_rows)
                 self.workspace.applied_target = result['target']
@@ -1814,7 +1943,15 @@ class MainWindow(QMainWindow):
                 self.store.save()
             else:
                 self.store.add(self.registration_rows)
-            self.set_status(f"기존 MobaXterm에 {len(self.registration_rows)}개 세션을 반영했습니다.")
+            if operation:
+                if operation['enable']:
+                    self.set_status(f"활성화 완료. 세션 {result.get('open_requested', 0)}개 열기를 요청했습니다." +
+                                    (' 열기 실패: ' + result['open_error'] if result.get('open_error') else ''),
+                                    bool(result.get('open_error')))
+                else:
+                    self.set_status(f"{len(operation['selected'])}개 연결을 비활성화했습니다. 공유 파일에 보관 중입니다.")
+            else:
+                self.set_status(f"기존 MobaXterm에 {len(self.registration_rows)}개 세션을 반영했습니다.")
         except (ValueError, OSError) as exc:
             self.set_status("MobaXterm 반영 완료. 도구 기록 저장 실패: " + str(exc), True)
         self.registration_thread.quit()
@@ -1828,7 +1965,11 @@ class MainWindow(QMainWindow):
     def registration_cleaned(self):
         thread = self.registration_thread
         self.registration_thread = self.registration_worker = None
+        self.registration_operation = None
+        self.grid.setEnabled(True)
+        self.centralWidget().setEnabled(True)
         self.bulk_action.setEnabled(True)
+        self.refresh_shared_status()
         thread.deleteLater()
 
 
@@ -1838,10 +1979,13 @@ class MainWindow(QMainWindow):
             if self.workspace and self.workspace.path and not self.save_shared(manual=True):
                 return
             if self.workspace and self.workspace.path:
-                rows = shared_file.clean(self.grid.rows())
+                rows = [row for row in shared_file.clean(self.grid.rows()) if not self.row_paused(row)]
                 if rows:
                     rows = core.validate_batch(rows, check_keys=True)
                 if not rows and not self.workspace.applied:
+                    if any(self.row_paused(row) for row in shared_file.clean(self.grid.rows())):
+                        self.set_status('모든 연결이 비활성 상태입니다. 다시 사용할 연결을 선택하고 활성화 후 열기를 누르세요.')
+                        return
                     raise ValueError('공유 파일에 연결을 추가하세요.')
                 if self.workspace.applied and rows != self.workspace.applied and not self.dry_run:
                     if QMessageBox.question(self, 'MobaXterm 반영',
