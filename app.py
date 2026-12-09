@@ -2092,6 +2092,7 @@ class MainWindow(QMainWindow):
             if operation:
                 if operation['enable']:
                     self.set_status(f"활성화 완료. 세션 {result.get('open_requested', 0)}개 열기를 요청했습니다." +
+                                    (f' 충돌 {len(skipped)}개는 기존 Moba 정보를 유지했습니다.' if skipped else '') +
                                     (' 열기 실패: ' + result['open_error'] if result.get('open_error') else ''),
                                     bool(result.get('open_error')))
                 else:

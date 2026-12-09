@@ -30,8 +30,8 @@ def run_case(exe, root, kind, shared, *, folder=r'Clients\Nested', bookmark_over
     ini, source = root/'Moba.ini', root/'sessions.mxtsessions'
     decoy_listener = socket.socket();decoy_listener.bind(('127.0.0.1', 0));decoy_listener.listen(1)
     decoy = {**row, 'folder': 'Other', 'port': str(decoy_listener.getsockname()[1])}
-    stale = core.normalize({**core.new_row(core.DEFAULTS), 'host': '192.0.2.90', 'name': 'Unrelated stale draft',
-                            'bastion_host': '192.0.2.91', 'bastion_key_path': r'C:\Example\missing-draft.key'})
+    stale = core.normalize({**core.new_row(core.DEFAULTS), 'host': '127.0.0.1', 'port': '1', 'name': 'Unrelated stale draft',
+                            'bastion_host': '127.0.0.1', 'bastion_port': '1', 'bastion_key_path': r'C:\Example\missing-draft.key'})
     changed = {**stale, 'user': 'native-edited', 'bastion_key_path': r'C:\Example\missing-native.key'}
     raw = core.export_bytes([row, decoy, changed])
     settings = b'[Misc]\r\nSingleInstance=1\r\nAllowMultiInstances=0\r\nConfirmExit=0\r\nX11DisplayMode=0\r\n'
