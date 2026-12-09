@@ -1173,6 +1173,7 @@ class MainWindow(QMainWindow):
         self.quitting = False
         self.hotkey = None
         self.registration_thread = None
+        self.registration_operation = None
         self.moba_reviewing = False
         self.workspace = None
         self.shared_error = ''
@@ -1910,6 +1911,7 @@ class MainWindow(QMainWindow):
         self.pause_action.setEnabled(False)
         self.resume_action.setEnabled(False)
         self.grid.setEnabled(False)
+        self.centralWidget().setEnabled(False)
         self.set_status('MobaXterm 저장 목록을 갱신합니다.')
         thread = QThread(self)
         worker = RegistrationWorker(target, rows, self.store.root, managed, operation)
@@ -1965,6 +1967,7 @@ class MainWindow(QMainWindow):
         self.registration_thread = self.registration_worker = None
         self.registration_operation = None
         self.grid.setEnabled(True)
+        self.centralWidget().setEnabled(True)
         self.bulk_action.setEnabled(True)
         self.refresh_shared_status()
         thread.deleteLater()
@@ -1980,6 +1983,9 @@ class MainWindow(QMainWindow):
                 if rows:
                     rows = core.validate_batch(rows, check_keys=True)
                 if not rows and not self.workspace.applied:
+                    if any(self.row_paused(row) for row in shared_file.clean(self.grid.rows())):
+                        self.set_status('모든 연결이 비활성 상태입니다. 다시 사용할 연결을 선택하고 활성화 후 열기를 누르세요.')
+                        return
                     raise ValueError('공유 파일에 연결을 추가하세요.')
                 if self.workspace.applied and rows != self.workspace.applied and not self.dry_run:
                     if QMessageBox.question(self, 'MobaXterm 반영',

@@ -63,6 +63,14 @@ class SessionInterfaceTests(unittest.TestCase):
             restored.quitting = True
             restored.close()
 
+    def test_all_paused_bulk_has_clear_feedback_and_does_not_register(self):
+        session_state.save_disabled(self.store, self.window.workspace.path,
+                                    {session_state.identity(r) for r in self.window.grid.rows()})
+        with patch.object(self.window, 'start_registration') as start:
+            self.window.register_bulk()
+            start.assert_not_called()
+        self.assertIn('모든 연결이 비활성', self.window.status.text())
+
     def test_local_rename_stays_paused(self):
         self.window.change_sessions(enable=False)
         self.window.grid.item(0, 0).setText('renamed')

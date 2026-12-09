@@ -37,13 +37,18 @@ def run_case(exe, root, kind, shared):
     else:
         ini.write_bytes(settings + raw)
         source = ini
-    target = integration.Target(str(exe), str(ini), str(source), shared=shared)
+    target = integration.Target(str(exe.resolve()), str(ini.resolve()), str(source.resolve()), shared=shared)
     process = subprocess.Popen([str(exe), '-i', str(ini), '-noX'], cwd=str(exe.parent))
     owned = {process.pid}
     try:
         deadline = time.monotonic() + 25
         while not integration.matching_pids(target) and time.monotonic() < deadline:
             time.sleep(.2)
+        if not integration.matching_pids(target):
+            result['initialExitCode'] = process.poll()
+            result['observedProfiles'] = integration.running_moba()
+            result['expectedTarget'] = target.to_dict()
+            raise ValueError('Native Moba startup was not detected; source not edited.')
         time.sleep(3)
         owned.update(integration.matching_pids(target))
         receipt = integration.register(target, [], root/'qc', managed=[row], pause=[row])

@@ -452,6 +452,13 @@ def open_session(target, row):
     row = core.normalize(row, check_keys=True)
     if not matching_pids(target) or not active_view_contains(target, [row]):
         raise ValueError('복원된 MobaXterm 세션을 확인한 뒤 다시 열어주세요.')
+    if any(separator in row['name'] for separator in ('\\', '/')):
+        raise ValueError('연결 이름의 경로 구분자를 제거한 뒤 다시 열어주세요.')
+    views = [Path(target.ini), *(path for _, path in shared_files(target.ini))]
+    matches = sum(session_state.identity(row) in bookmark_records(path.read_bytes())
+                  for path in dict.fromkeys(views) if path.is_file())
+    if matches != 1:
+        raise ValueError('같은 폴더와 이름의 세션이 여러 목록에 있습니다. MobaXterm에서 이름을 구분한 뒤 다시 열어주세요.')
     bookmark = '\\'.join(part for part in (row['folder'], row['name']) if part)
     # No shell expansion, launcher replacement, scratch profile or credentials.
     return subprocess.Popen([target.exe, '-i', target.ini, '-bookmark', bookmark],

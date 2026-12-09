@@ -95,6 +95,19 @@ class SessionStateTests(unittest.TestCase):
                     moba.open_session(target, a)
                 popen.assert_not_called()
 
+    def test_ambiguous_bookmark_across_native_views_is_never_opened(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ini, shared = root/'Moba.ini', root/'shared.mxtsessions'
+            a = row()
+            shared.write_bytes(core.export_bytes([row(host='192.0.2.99')]))
+            ini.write_bytes(core.export_bytes([a]) + ('[SharedSessions0]\nFilePath=' + str(shared) + '\n').encode())
+            target = moba.Target('MobaXterm.exe', str(ini), str(ini))
+            with patch.object(moba, 'matching_pids', return_value=[1]), patch.object(moba.subprocess, 'Popen') as popen:
+                with self.assertRaisesRegex(ValueError, '여러 목록'):
+                    moba.open_session(target, a)
+                popen.assert_not_called()
+
     def test_existing_native_options_are_not_replaced_by_old_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
