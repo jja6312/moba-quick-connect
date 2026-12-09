@@ -323,6 +323,8 @@ def request_normal_close(pids):
     user.GetWindow.argtypes = [W.HWND, W.UINT]
     user.GetWindow.restype = W.HWND
     user.GetWindowTextLengthW.argtypes = [W.HWND]
+    user.GetWindowTextW.argtypes = [W.HWND, W.LPWSTR, ctypes.c_int]
+    user.GetWindowRect.argtypes = [W.HWND, ctypes.POINTER(W.RECT)]
     user.PostMessageW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
     posted = 0
     @callback_type
@@ -331,7 +333,11 @@ def request_normal_close(pids):
         pid = W.DWORD()
         user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         if pid.value in pids and not user.GetWindow(hwnd, 4) and user.GetWindowTextLengthW(hwnd) > 0:
-            posted += bool(user.PostMessageW(hwnd, 0x10, 0, 0))
+            bounds, title = W.RECT(), ctypes.create_unicode_buffer(512)
+            user.GetWindowTextW(hwnd, title, len(title))
+            if (user.GetWindowRect(hwnd, ctypes.byref(bounds)) and bounds.right - bounds.left >= 320
+                    and bounds.bottom - bounds.top >= 160 and not title.value.startswith('GDI+ Window')):
+                posted += bool(user.PostMessageW(hwnd, 0x10, 0, 0))
         return True
     user.EnumWindows(close_window, 0)
     return posted
@@ -348,17 +354,26 @@ def wait_for_window(target, *, timeout=20):
     user.GetWindow.argtypes = [W.HWND, W.UINT]
     user.GetWindow.restype = W.HWND
     user.GetWindowTextLengthW.argtypes = [W.HWND]
+    user.GetWindowTextW.argtypes = [W.HWND, W.LPWSTR, ctypes.c_int]
+    user.GetWindowRect.argtypes = [W.HWND, ctypes.POINTER(W.RECT)]
     deadline = time.monotonic() + timeout
     while True:
         pids = matching_pids(target)
         ready = None
+        best_area = 0
         @callback_type
         def inspect(hwnd, _):
-            nonlocal ready
+            nonlocal ready, best_area
             pid = W.DWORD()
             user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
             if pid.value in pids and not user.GetWindow(hwnd, 4) and user.GetWindowTextLengthW(hwnd) > 0:
-                ready = hwnd
+                bounds, title = W.RECT(), ctypes.create_unicode_buffer(512)
+                user.GetWindowTextW(hwnd, title, len(title))
+                if user.GetWindowRect(hwnd, ctypes.byref(bounds)):
+                    width, height = bounds.right - bounds.left, bounds.bottom - bounds.top
+                    area = width * height
+                    if width >= 320 and height >= 160 and area > best_area and not title.value.startswith('GDI+ Window'):
+                        ready, best_area = hwnd, area
             return True
         user.EnumWindows(inspect, 0)
         if ready:

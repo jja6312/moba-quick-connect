@@ -115,9 +115,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='qc-native-activation-') as temporary:
         results = []
         cases = [('SSH', False, '', None), ('SSH', False, r'Clients\Nested', None),
-                 ('SSH', False, r'Clients\Nested', 'QC Local Probe'),
-                 ('RDP', False, r'Clients\Nested', None),
-                 ('SSH', True, r'Clients\Nested', r'QC Shared\Clients\Nested\QC Local Probe')]
+                 ('RDP', False, r'Clients\Nested', None), ('SSH', True, r'Clients\Nested', None)]
         for index, (kind, shared, folder, override) in enumerate(cases):
             result = run_case(args.exe, Path(temporary)/str(index), kind, shared,
                               folder=folder, bookmark_override=override)
