@@ -86,7 +86,7 @@ class SessionStateTests(unittest.TestCase):
             a = row(name='server & literal', folder=r'Clients\Project')
             ini.write_bytes(core.export_bytes([a]))
             target = moba.Target('MobaXterm.exe', str(ini), str(ini))
-            with patch.object(moba, 'matching_pids', return_value=[1]), patch.object(moba, 'wait_for_window'), patch.object(moba.subprocess, 'Popen') as popen:
+            with patch.object(moba, 'matching_pids', return_value=[1]), patch.object(moba, 'wait_for_window', return_value=None), patch.object(moba.subprocess, 'Popen') as popen:
                 moba.open_session(target, a)
                 self.assertEqual(popen.call_args.args[0], [target.exe, '-i', target.ini, '-bookmark', r'Clients\Project\server & literal'])
                 self.assertFalse(popen.call_args.kwargs['shell'])
@@ -124,7 +124,7 @@ class SessionStateTests(unittest.TestCase):
             shared.write_bytes(core.export_bytes([row(host='192.0.2.99')]))
             ini.write_bytes(core.export_bytes([a]) + ('[SharedSessions0]\nFilePath=' + str(shared) + '\n').encode())
             target = moba.Target('MobaXterm.exe', str(ini), str(ini))
-            with patch.object(moba, 'matching_pids', return_value=[1]), patch.object(moba, 'wait_for_window'), patch.object(moba.subprocess, 'Popen') as popen:
+            with patch.object(moba, 'matching_pids', return_value=[1]), patch.object(moba, 'wait_for_window', return_value=None), patch.object(moba.subprocess, 'Popen') as popen:
                 with self.assertRaisesRegex(ValueError, '여러 목록'):
                     moba.open_session(target, a)
                 popen.assert_not_called()

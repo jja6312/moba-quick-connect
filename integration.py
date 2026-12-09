@@ -351,18 +351,18 @@ def wait_for_window(target, *, timeout=20):
     deadline = time.monotonic() + timeout
     while True:
         pids = matching_pids(target)
-        ready = False
+        ready = None
         @callback_type
         def inspect(hwnd, _):
             nonlocal ready
             pid = W.DWORD()
             user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
             if pid.value in pids and not user.GetWindow(hwnd, 4) and user.GetWindowTextLengthW(hwnd) > 0:
-                ready = True
+                ready = hwnd
             return True
         user.EnumWindows(inspect, 0)
         if ready:
-            return
+            return ready
         if time.monotonic() >= deadline:
             raise ValueError('MobaXterm 창이 아직 준비되지 않았습니다. 창이 열린 뒤 활성화 후 열기를 다시 누르세요.')
         time.sleep(.15)
@@ -486,7 +486,14 @@ def open_session(target, row):
     row = core.normalize(row, check_keys=True)
     if not matching_pids(target):
         raise ValueError('복원된 MobaXterm 세션을 확인한 뒤 다시 열어주세요.')
-    wait_for_window(target)
+    hwnd = wait_for_window(target)
+    if os.name == 'nt' and hwnd:
+        user = ctypes.WinDLL('user32', use_last_error=True)
+        user.ShowWindow.argtypes = [W.HWND, ctypes.c_int]
+        user.SetForegroundWindow.argtypes = [W.HWND]
+        user.ShowWindow(hwnd, 9)
+        user.ShowWindow(hwnd, 9)  # Override inherited hidden-startup state too.
+        user.SetForegroundWindow(hwnd)
     if not active_view_contains(target, [row]):
         raise ValueError('복원된 MobaXterm 세션을 확인한 뒤 다시 열어주세요.')
     if any(separator in row['name'] for separator in ('\\', '/')):
