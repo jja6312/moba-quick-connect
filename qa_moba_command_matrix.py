@@ -78,8 +78,8 @@ def main():
             (output/'command-matrix.json').write_text(json.dumps(diagnostics,indent=2)+'\n')
             print(json.dumps(diagnostics),flush=True)
             hwnd=integration.wait_for_window(target)
-            user=ctypes.WinDLL('user32');user.ShowWindow.argtypes=[W.HWND,ctypes.c_int];user.SetForegroundWindow.argtypes=[W.HWND]
-            user.ShowWindow(hwnd,9);user.ShowWindow(hwnd,9);user.SetForegroundWindow(hwnd)
+            user=ctypes.WinDLL('user32');user.ShowWindowAsync.argtypes=[W.HWND,ctypes.c_int];user.SetForegroundWindow.argtypes=[W.HWND]
+            user.ShowWindowAsync(hwnd,9);user.ShowWindowAsync(hwnd,9);user.SetForegroundWindow(hwnd)
             results=[]
             for label,tail in [
                 ('ini-first',['-i',target.ini,'-bookmark',row['name']]),

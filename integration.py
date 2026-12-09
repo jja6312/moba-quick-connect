@@ -324,6 +324,7 @@ def request_normal_close(pids):
     user.GetWindow.restype = W.HWND
     user.GetWindowTextLengthW.argtypes = [W.HWND]
     user.GetWindowTextW.argtypes = [W.HWND, W.LPWSTR, ctypes.c_int]
+    user.GetClassNameW.argtypes = [W.HWND, W.LPWSTR, ctypes.c_int]
     user.GetWindowRect.argtypes = [W.HWND, ctypes.POINTER(W.RECT)]
     user.PostMessageW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
     posted = 0
@@ -332,9 +333,12 @@ def request_normal_close(pids):
         nonlocal posted
         pid = W.DWORD()
         user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if pid.value in pids and not user.GetWindow(hwnd, 4) and user.GetWindowTextLengthW(hwnd) > 0:
-            bounds, title = W.RECT(), ctypes.create_unicode_buffer(512)
+        if pid.value in pids and user.GetWindowTextLengthW(hwnd) > 0:
+            bounds, title, kind = W.RECT(), ctypes.create_unicode_buffer(512), ctypes.create_unicode_buffer(256)
             user.GetWindowTextW(hwnd, title, len(title))
+            user.GetClassNameW(hwnd, kind, len(kind))
+            if kind.value.casefold() != 'tmobaxtermform' and user.GetWindow(hwnd, 4):
+                return True
             if (user.GetWindowRect(hwnd, ctypes.byref(bounds)) and bounds.right - bounds.left >= 320
                     and bounds.bottom - bounds.top >= 160 and not title.value.startswith('GDI+ Window')):
                 posted += bool(user.PostMessageW(hwnd, 0x10, 0, 0))
@@ -355,25 +359,30 @@ def wait_for_window(target, *, timeout=20):
     user.GetWindow.restype = W.HWND
     user.GetWindowTextLengthW.argtypes = [W.HWND]
     user.GetWindowTextW.argtypes = [W.HWND, W.LPWSTR, ctypes.c_int]
+    user.GetClassNameW.argtypes = [W.HWND, W.LPWSTR, ctypes.c_int]
     user.GetWindowRect.argtypes = [W.HWND, ctypes.POINTER(W.RECT)]
     deadline = time.monotonic() + timeout
     while True:
         pids = matching_pids(target)
         ready = None
-        best_area = 0
+        best_score = (-1, 0)
         @callback_type
         def inspect(hwnd, _):
-            nonlocal ready, best_area
+            nonlocal ready, best_score
             pid = W.DWORD()
             user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-            if pid.value in pids and not user.GetWindow(hwnd, 4) and user.GetWindowTextLengthW(hwnd) > 0:
-                bounds, title = W.RECT(), ctypes.create_unicode_buffer(512)
+            if pid.value in pids and user.GetWindowTextLengthW(hwnd) > 0:
+                bounds, title, kind = W.RECT(), ctypes.create_unicode_buffer(512), ctypes.create_unicode_buffer(256)
                 user.GetWindowTextW(hwnd, title, len(title))
+                user.GetClassNameW(hwnd, kind, len(kind))
+                main = kind.value.casefold() == 'tmobaxtermform'
+                if not main and user.GetWindow(hwnd, 4):
+                    return True
                 if user.GetWindowRect(hwnd, ctypes.byref(bounds)):
                     width, height = bounds.right - bounds.left, bounds.bottom - bounds.top
-                    area = width * height
-                    if width >= 320 and height >= 160 and area > best_area and not title.value.startswith('GDI+ Window'):
-                        ready, best_area = hwnd, area
+                    score = (int(main), width * height)
+                    if width >= 320 and height >= 160 and score > best_score and not title.value.startswith('GDI+ Window'):
+                        ready, best_score = hwnd, score
             return True
         user.EnumWindows(inspect, 0)
         if ready:
@@ -504,10 +513,10 @@ def open_session(target, row):
     hwnd = wait_for_window(target)
     if os.name == 'nt' and hwnd:
         user = ctypes.WinDLL('user32', use_last_error=True)
-        user.ShowWindow.argtypes = [W.HWND, ctypes.c_int]
+        user.ShowWindowAsync.argtypes = [W.HWND, ctypes.c_int]
         user.SetForegroundWindow.argtypes = [W.HWND]
-        user.ShowWindow(hwnd, 9)
-        user.ShowWindow(hwnd, 9)  # Override inherited hidden-startup state too.
+        user.ShowWindowAsync(hwnd, 9)
+        user.ShowWindowAsync(hwnd, 9)  # Override inherited hidden-startup state too.
         user.SetForegroundWindow(hwnd)
     if not active_view_contains(target, [row]):
         raise ValueError('복원된 MobaXterm 세션을 확인한 뒤 다시 열어주세요.')
