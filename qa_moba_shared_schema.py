@@ -74,6 +74,20 @@ def main():
         process=subprocess.Popen([str(args.exe),'-i',str(ini),'-noX']);owned={process.pid}
         try:
             hwnd=integration.wait_for_window(target);owned.update(integration.matching_pids(target))
+            import moba_ui
+            deadline=time.monotonic()+25
+            while True:
+                ready=False
+                try:
+                    api,pid,trees=moba_ui.native_trees(hwnd)
+                    for tree_hwnd in trees:
+                        with moba_ui.Tree(api,tree_hwnd,pid) as tree:
+                            ready=any(path==('User sessions',) for _,path in tree.nodes()) or ready
+                except (ValueError,OSError):pass
+                if ready:break
+                if time.monotonic()>deadline:raise ValueError('Native main tree not ready')
+                time.sleep(.2)
+            time.sleep(.3)
             items=menus(user.GetMenu(hwnd));report['sharedMenus']=[item for item in items if 'shared' in ' '.join(item['path']).casefold()]
             if report['sharedMenus']:
                 entry=next(item for item in report['sharedMenus'] if 'manage' in ' '.join(item['path']).casefold())
