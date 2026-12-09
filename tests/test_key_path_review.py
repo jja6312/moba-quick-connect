@@ -8,6 +8,7 @@ from unittest.mock import patch
 import core
 import portable
 import shared_file
+import integration
 
 
 def row(**changes):
@@ -72,3 +73,14 @@ class KeyPathReviewTests(unittest.TestCase):
         self.assertEqual(bundle.keys, {})
         self.assertEqual(bundle.rows[0]['key_path'], '')
         self.assertEqual(source['key_path'], missing)
+
+    def test_reviewed_missing_key_reaches_native_record_without_second_block(self):
+        missing = str(self.root/'missing.pem'); source = core.normalize(row(key_path=missing))
+        ini = self.root/'Moba.ini'; ini.write_bytes(b'[Misc]\nKeep=1\n')
+        target = integration.Target('MobaXterm.exe', str(ini), str(ini))
+        running = []
+        with patch.object(integration, 'matching_pids', side_effect=lambda _: running), patch.object(integration, 'restart', side_effect=lambda _: running.append(1)):
+            result = integration.register(target, [source], self.root/'pc', allow_missing_keys={core.key_identity(missing)})
+        self.assertTrue(result['active_view_verified'])
+        record = next(iter(integration.bookmark_records(ini.read_bytes()).values()))
+        self.assertTrue(integration.same_connection(record, source))

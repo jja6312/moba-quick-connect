@@ -397,7 +397,7 @@ class ConnectionRowHeader(QHeaderView):
         self.setToolTip("클릭/드래그: 연결 전체 선택\nCtrl+C: 숨긴 Bastion까지 복사")
 
     def refresh_toggles(self, *_):
-        if not hasattr(self.table, 'is_paused'):
+        if not hasattr(self.table, 'is_paused') or self.table.mutating:
             return
         visible = set()
         for index, row in enumerate(self.table.rows()):
@@ -1891,7 +1891,7 @@ class MainWindow(QMainWindow):
             return approved
         details = '\n\n'.join(f"{issue['row']}행 · {issue['name']} · {core.HEADERS[core.FIELDS.index(issue['field'])]}\n{issue['path']}" for issue in issues)
         dialog = QMessageBox(QMessageBox.Icon.Warning, '키 파일 경로 확인',
-            f'키 파일 {len(issues)}개를 찾을 수 없거나 접근할 수 없습니다.\n\n' + details[:1400] +
+            f'키 경로 {len(issues)}곳에서 파일을 찾을 수 없거나 접근할 수 없습니다.\n\n' + details[:1400] +
             '\n\n확인을 누르면 입력한 경로를 유지하고 다음 단계로 진행합니다.\n찾지 못한 키 파일은 공유 파일·내보내기에 포함하지 않습니다.',
             QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel, self)
         dialog.setDefaultButton(QMessageBox.StandardButton.Cancel)
