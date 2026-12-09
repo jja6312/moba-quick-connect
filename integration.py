@@ -315,7 +315,7 @@ def find_import_ini(exe='', remembered=None, preferred_pid=None):
 def request_normal_close(pids):
     """Application feature: WM_CLOSE only. Never terminate a MobaXterm process."""
     if not pids or os.name != "nt":
-        return
+        return 0
     user = ctypes.WinDLL("user32", use_last_error=True)
     callback_type = ctypes.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
     user.EnumWindows.argtypes = [callback_type, W.LPARAM]
@@ -324,14 +324,48 @@ def request_normal_close(pids):
     user.GetWindow.restype = W.HWND
     user.GetWindowTextLengthW.argtypes = [W.HWND]
     user.PostMessageW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
+    posted = 0
     @callback_type
     def close_window(hwnd, _):
+        nonlocal posted
         pid = W.DWORD()
         user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         if pid.value in pids and not user.GetWindow(hwnd, 4) and user.GetWindowTextLengthW(hwnd) > 0:
-            user.PostMessageW(hwnd, 0x10, 0, 0)
+            posted += bool(user.PostMessageW(hwnd, 0x10, 0, 0))
         return True
     user.EnumWindows(close_window, 0)
+    return posted
+
+
+def wait_for_window(target, *, timeout=20):
+    """A process may exist before it can receive a bookmark/open request."""
+    if os.name != 'nt':
+        return
+    user = ctypes.WinDLL('user32', use_last_error=True)
+    callback_type = ctypes.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
+    user.EnumWindows.argtypes = [callback_type, W.LPARAM]
+    user.GetWindowThreadProcessId.argtypes = [W.HWND, ctypes.POINTER(W.DWORD)]
+    user.GetWindow.argtypes = [W.HWND, W.UINT]
+    user.GetWindow.restype = W.HWND
+    user.GetWindowTextLengthW.argtypes = [W.HWND]
+    deadline = time.monotonic() + timeout
+    while True:
+        pids = matching_pids(target)
+        ready = False
+        @callback_type
+        def inspect(hwnd, _):
+            nonlocal ready
+            pid = W.DWORD()
+            user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value in pids and not user.GetWindow(hwnd, 4) and user.GetWindowTextLengthW(hwnd) > 0:
+                ready = True
+            return True
+        user.EnumWindows(inspect, 0)
+        if ready:
+            return
+        if time.monotonic() >= deadline:
+            raise ValueError('MobaXterm 창이 아직 준비되지 않았습니다. 창이 열린 뒤 활성화 후 열기를 다시 누르세요.')
+        time.sleep(.15)
 
 
 def restart(target):
@@ -460,6 +494,7 @@ def open_session(target, row):
     if matches != 1:
         raise ValueError('같은 폴더와 이름의 세션이 여러 목록에 있습니다. MobaXterm에서 이름을 구분한 뒤 다시 열어주세요.')
     bookmark = '\\'.join(part for part in (row['folder'], row['name']) if part)
+    wait_for_window(target)
     # No shell expansion, launcher replacement, scratch profile or credentials.
     return subprocess.Popen([target.exe, '-i', target.ini, '-bookmark', bookmark],
                             shell=False, cwd=str(Path(target.exe).parent))
@@ -490,11 +525,15 @@ def register(target, rows, root, progress=lambda message: None, *, timeout=25, m
         try:
             if pids:
                 progress("MobaXterm을 종료합니다. 확인창이 뜨면 확인해주세요.")
-                request_normal_close(pids)
+                close_requests = request_normal_close(pids)
                 deadline = time.monotonic() + timeout
                 while matching_pids(target):
                     if time.monotonic() > deadline:
                         raise ValueError("MobaXterm 종료 확인창을 처리한 뒤 다시 등록해주세요.")
+                    # A newly restarted instance may not have a window yet.
+                    # Send WM_CLOSE once a window exists; never accept a dialog.
+                    if close_requests == 0:
+                        close_requests = request_normal_close(matching_pids(target))
                     time.sleep(0.15)
                 closed = True
             if pending:
