@@ -144,7 +144,23 @@ def main():
             if not add:raise ValueError('No Add button')
             click(add);current=dialogs(integration.matching_pids(target),hwnd);report['editor']=current
             editor=next((item['hwnd'] for item in current if item['hwnd']!=manager and 'shared' in item['text'].casefold()),manager)
-            fields=sorted([item for item in children(editor) if item['class'].casefold() in ('tedit','tmaskedit','tsedit','tsmaskedit','tsfilenameedit','tsdirectoryedit') and not item['text'].isdigit()],key=lambda item:(item['bounds'][1],item['bounds'][0]))
+            locations=[item for item in children(editor) if 'groupbox' in item['class'].casefold() and 'location' in item['text'].casefold()]
+            if locations:
+                backend=next(item['hwnd'] for item in children(locations[0]['hwnd']) if 'combobox' in item['class'].casefold())
+                result=ctypes.c_size_t();user.SendMessageTimeoutW(backend,0x146,0,0,3,2000,ctypes.byref(result))
+                choices=[]
+                for index in range(result.value):
+                    label=ctypes.create_unicode_buffer(512)
+                    user.SendMessageTimeoutW(backend,0x148,index,ctypes.addressof(label),3,2000,ctypes.byref(result));choices.append(label.value)
+                report['backends']=choices
+                local=next(index for index,value in enumerate(choices) if 'folder' in value.casefold() or value.casefold() in ('file','local file'))
+                user.SendMessageTimeoutW(backend,0x14e,local,0,3,2000,ctypes.byref(result))
+                user.GetParent.argtypes=[W.HWND];user.GetParent.restype=W.HWND
+                user.GetDlgCtrlID.argtypes=[W.HWND]
+                user.SendMessageTimeoutW(user.GetParent(backend),0x111,0x10000|(user.GetDlgCtrlID(backend)&0xffff),backend,3,2000,ctypes.byref(result));time.sleep(.2)
+                report['localEditor']=children(editor)
+            user.IsWindowEnabled.argtypes=[W.HWND]
+            fields=sorted([item for item in children(editor) if item['class'].casefold() in ('tedit','tmaskedit','tsedit','tsmaskedit','tsfilenameedit','tsdirectoryedit') and user.IsWindowEnabled(item['hwnd']) and not item['text'].isdigit()],key=lambda item:(item['bounds'][1],item['bounds'][0]))
             if len(fields)!=2:raise ValueError('Expected two local-file editor fields')
             for item,value in zip(fields,('QC Shared',str(source))):
                 result=ctypes.c_size_t();buffer=ctypes.create_unicode_buffer(value)
@@ -152,8 +168,11 @@ def main():
             ok=button(editor,{'ok','save','save and apply'})
             if not ok:raise ValueError('No editor Save button')
             click(ok);report['afterEditor']=dialogs(integration.matching_pids(target),hwnd)
-            save=button(manager,{'ok','save','save and apply','close'})
+            save=button(manager,{'ok','save','save and apply','apply','close'})
             if save:click(save)
+            report['afterApply']=dialogs(integration.matching_pids(target),hwnd)
+            cancel_manager=button(manager,{'cancel','close'})
+            if cancel_manager:click(cancel_manager)
             if config:
                 config_ok=button(config,{'ok','save and apply'})
                 if config_ok:click(config_ok)
