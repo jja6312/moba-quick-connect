@@ -259,16 +259,19 @@ class FavoriteInterfaceTests(unittest.TestCase):
         self.assertEqual(grid.rows()[0]['bastion_key_path'], str(self.key))
         self.assertEqual(grid.currentRow(), 3)
 
-    def test_existing_missing_favorite_remains_available_but_registration_validates(self):
+    def test_existing_missing_favorite_can_cancel_or_confirm_registration(self):
         self.add_favorite()
         self.key.unlink()
         picker = self.window.settings_form.fields['key_path']
         picker.choose_index(0)
         self.window.grid.item(0, 1).setText('192.0.2.9')
         self.window.grid.item(0, 5).setText(picker.text())
-        self.window.register_bulk()
+        with patch.object(QMessageBox, 'exec', return_value=QMessageBox.StandardButton.Cancel):
+            self.window.register_bulk()
         self.assertFalse(self.store.state['connections'])
-        self.assertIn('파일을 찾을 수 없습니다', self.window.status.text())
+        with patch.object(QMessageBox, 'exec', return_value=QMessageBox.StandardButton.Ok):
+            self.window.register_bulk()
+        self.assertEqual(self.store.state['connections'][0]['key_path'], str(self.key))
         self.assertEqual(picker.combo.count(), 1)
 
     def test_loaded_long_paths_keep_window_compact(self):
