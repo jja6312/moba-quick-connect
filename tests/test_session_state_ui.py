@@ -2,9 +2,10 @@ import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -14,6 +15,7 @@ import integration
 import session_state
 import shared_file
 from test_session_state import row
+from test_scoped_registration import connections
 
 
 class SessionInterfaceTests(unittest.TestCase):
@@ -65,13 +67,13 @@ class SessionInterfaceTests(unittest.TestCase):
             restored.quitting = True
             restored.close()
 
-    def test_all_paused_bulk_has_clear_feedback_and_does_not_register(self):
+    def test_all_paused_bulk_still_verifies_the_native_list(self):
         session_state.save_disabled(self.store, self.window.workspace.path,
                                     {session_state.identity(r) for r in self.window.grid.rows()})
         with patch.object(self.window, 'start_registration') as start:
             self.window.register_bulk()
-            start.assert_not_called()
-        self.assertIn('모든 연결이 비활성', self.window.status.text())
+            start.assert_called_once()
+            self.assertEqual(start.call_args.args[0],[])
 
     def test_local_rename_stays_paused(self):
         self.window.change_sessions(enable=False)
@@ -175,3 +177,91 @@ class SessionInterfaceTests(unittest.TestCase):
             worker.run()
             self.assertEqual(register.call_args.kwargs['allow_missing_keys'], approved)
             self.assertEqual(opened.call_args.kwargs['allow_missing_keys'], approved)
+
+    def wait_registration(self):
+        for _ in range(500):
+            self.app.processEvents()
+            if self.window.registration_thread is None:
+                return
+            time.sleep(.01)
+        self.fail('Registration worker did not finish')
+
+    def test_real_worker_toggles_one_of_six_rows_despite_unrelated_key_and_native_drift(self):
+        self.window.shared_timer.stop()
+        rows=connections();current=[dict(r) for r in rows]
+        current[4].update(user='native-edit',bastion_key_path=r'C:\Example\missing-native.pem')
+        ini=self.root/'Moba.ini';ini.write_bytes(core.export_bytes(current))
+        original=integration.bookmark_records(ini.read_bytes())
+        target=integration.Target('MobaXterm.exe',str(ini),str(ini));running=[123]
+        self.window.grid.set_rows(rows);self.window.workspace.applied=rows
+        self.window.workspace.applied_target=target.to_dict();self.window.dry_run=False
+        shared_before=self.window.workspace.path.read_bytes()
+        with patch.object(integration,'find_target',return_value=target), \
+             patch.object(integration,'matching_pids',side_effect=lambda _:running), \
+             patch.object(integration,'request_normal_close',side_effect=lambda _:running.clear()), \
+             patch.object(integration,'restart',side_effect=lambda _:running.append(123)), \
+             patch.object(integration,'open_session') as opened, \
+             patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.Yes), \
+             patch.object(self.window,'save_shared',side_effect=AssertionError('Toggle published whole shared document')), \
+             patch.object(self.window,'review_key_paths',side_effect=AssertionError('Deactivate checked keys')):
+            self.window.change_sessions(enable=False,indices=[0]);self.wait_registration()
+            self.assertTrue(self.window.row_paused(rows[0]))
+            self.assertEqual(integration.bookmark_records(ini.read_bytes()),{k:v for k,v in original.items() if k!=session_state.identity(rows[0])})
+            self.window.change_sessions(enable=False,indices=[1]);self.wait_registration()
+            self.assertTrue(self.window.row_paused(rows[1]))
+            opened.assert_not_called()
+        with patch.object(integration,'find_target',return_value=target), \
+             patch.object(integration,'matching_pids',side_effect=lambda _:running), \
+             patch.object(integration,'request_normal_close',side_effect=lambda _:running.clear()), \
+             patch.object(integration,'restart',side_effect=lambda _:running.append(123)), \
+             patch.object(integration,'open_session') as opened, \
+             patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.Yes), \
+             patch.object(QMessageBox,'exec',side_effect=AssertionError('Unrelated missing key warning')):
+            self.window.change_sessions(enable=True,indices=[0]);self.wait_registration()
+            self.assertFalse(self.window.row_paused(rows[0]))
+            opened.assert_called_once_with(target,rows[0])
+        self.assertEqual(self.window.workspace.path.read_bytes(),shared_before)
+        self.assertEqual(integration.bookmark_records(ini.read_bytes())[session_state.identity(rows[4])],original[session_state.identity(rows[4])])
+
+    def test_conflict_dialog_buttons_return_scoped_review_and_cancel(self):
+        wanted=row();record=next(iter(integration.bookmark_records(core.export_bytes([row(user='native')])).values()))
+        conflict=integration.BookmarkConflict(wanted,wanted,record)
+        for text, action in [('공유 변경 적용','replace'),('이 연결 건너뛰기','keep'),('취소',None)]:
+            def click_button(title=text):
+                dialog=self.app.activeModalWidget()
+                next(button for button in dialog.buttons() if button.text()==title).click()
+            QTimer.singleShot(0,click_button)
+            result=self.window.review_moba_conflict(conflict)
+            self.assertEqual(result,None if action is None else {'action':action,'sha256':conflict.record_sha256})
+
+    def test_bulk_conflict_cancel_does_not_close_or_change_native_records(self):
+        ini=self.root/'Moba.ini';ini.write_bytes(core.export_bytes([row(user='native-edit')]))
+        before=ini.read_bytes();target=integration.Target('MobaXterm.exe',str(ini),str(ini))
+        self.window.workspace.applied=[row()];self.window.workspace.applied_target=target.to_dict()
+        self.window.dry_run=False
+        with patch.object(integration,'find_target',return_value=target), patch.object(self.window,'review_moba_conflict',return_value=None) as review, patch.object(integration,'request_normal_close') as close:
+            self.window.start_registration([row()])
+            review.assert_called_once();close.assert_not_called()
+        self.assertEqual(ini.read_bytes(),before)
+        self.assertIsNone(self.window.registration_thread)
+
+    def test_bulk_removes_native_sessions_readded_after_local_state_became_inactive(self):
+        self.window.shared_timer.stop()
+        rows=self.window.grid.rows();ini=self.root/'Moba.ini';ini.write_bytes(core.export_bytes(rows))
+        target=integration.Target('MobaXterm.exe',str(ini),str(ini));running=[123]
+        session_state.save_disabled(self.store,self.window.workspace.path,{session_state.identity(r) for r in rows})
+        self.window.workspace.applied=[];self.window.dry_run=False
+        with patch.object(integration,'find_target',return_value=target), \
+             patch.object(integration,'matching_pids',side_effect=lambda _:running), \
+             patch.object(integration,'request_normal_close',side_effect=lambda _:running.clear()), \
+             patch.object(integration,'restart',side_effect=lambda _:running.append(123)):
+            self.window.register_bulk();self.wait_registration()
+        self.assertEqual(integration.bookmark_records(ini.read_bytes()),{})
+        self.assertIn('비활성 2개',self.window.status.text())
+
+    def test_global_deactivate_reapplies_already_inactive_rows(self):
+        session_state.save_disabled(self.store,self.window.workspace.path,
+                                    {session_state.identity(r) for r in self.window.grid.rows()})
+        with patch.object(self.window,'start_registration') as start:
+            self.window.pause_action.click()
+        self.assertEqual(len(start.call_args.kwargs['operation']['selected']),2)

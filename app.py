@@ -1077,18 +1077,24 @@ class RegistrationWorker(QObject):
     finished = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, target, rows, root, managed=None, operation=None, allow_missing_keys=()):
+    def __init__(self, target, rows, root, managed=None, operation=None, allow_missing_keys=(), decisions=None, disabled=()):
         super().__init__()
         self.target, self.rows, self.root = target, rows, root
         self.managed = managed
         self.operation = operation
         self.allow_missing_keys = allow_missing_keys
+        self.decisions = decisions or {}
+        self.disabled = disabled
 
     def run(self):
         try:
             options = {}
             if self.allow_missing_keys:
                 options['allow_missing_keys'] = self.allow_missing_keys
+            if self.decisions:
+                options['decisions'] = self.decisions
+            if self.disabled:
+                options['disabled'] = self.disabled
             if self.operation:
                 options['resume' if self.operation['enable'] else 'pause'] = self.operation['selected']
             result = integration.register(self.target, self.rows, self.root, self.progress.emit, managed=self.managed, **options)
@@ -1096,13 +1102,16 @@ class RegistrationWorker(QObject):
                 result['open_requested'] = 0
                 try:
                     for row in self.operation['selected']:
+                        if session_state.identity(row) in result.get('skipped', []):
+                            continue
                         integration.open_session(self.target, row, **({'allow_missing_keys': self.allow_missing_keys} if self.allow_missing_keys else {}))
                         result['open_requested'] += 1
                 except (OSError, ValueError) as exc:
                     result['open_error'] = str(exc)
             self.finished.emit(result)
         except Exception as exc:
-            self.failed.emit(str(exc))
+            self.failed.emit(str(exc) + ('\n반영 전에 다시 변경되었습니다. MobaXterm 반영을 눌러 사용할 정보를 다시 선택하세요.'
+                                        if isinstance(exc, integration.BookmarkConflict) else ''))
 
 
 class MobaImportDialog(QDialog):
@@ -1390,7 +1399,7 @@ class MainWindow(QMainWindow):
         self.resume_action = button('전체 활성화', lambda: self.change_sessions(enable=True, all_rows=True))
         self.resume_action.setToolTip('비활성 연결을 모두 복원하고 세션을 엽니다.')
         sessions.addWidget(self.resume_action)
-        sessions.addWidget(label('행별 체크로 전환 · 상태는 이 PC에 저장', 'muted'), 1)
+        sessions.addWidget(label('행별 체크는 Moba 목록에 바로 적용', 'muted'), 1)
         outer.addLayout(sessions)
         hints = QHBoxLayout()
         hints.addWidget(label("Enter 다음 행   Alt+Enter Bastion   ← 행 선택   Shift+↑↓ 여러 행 선택", "muted"), 1)
@@ -1939,19 +1948,19 @@ class MainWindow(QMainWindow):
                 raise ValueError('표에서 적용할 연결을 먼저 선택하세요.')
             rows = self.grid.rows()
             selected = core.validate_batch([rows[i] for i in chosen])
-            if all_rows:
+            if all_rows and enable:
                 selected = [row for row in selected if self.row_paused(row) == enable]
-            elif not enable:
+            elif not enable and not all_rows:
                 selected = [row for row in selected if not self.row_paused(row)]
             if not selected:
                 self.set_status('모든 연결이 이미 활성 상태입니다.' if enable else '선택한 연결이 비어 있거나 이미 비활성 상태입니다.')
                 return
-            reviewed = copy.deepcopy(selected)
-            if not self.save_shared(manual=True):
+            # A local activation choice must not serialize/revalidate every
+            # connection or publish unrelated keys before acting on this row.
+            self.workspace.remember(self.grid.rows())
+            approved = self.review_key_paths(selected) if enable else set()
+            if approved is None:
                 return
-            current = {session_state.identity(r): r for r in shared_file.clean(self.grid.rows())}
-            if any(current.get(session_state.identity(row)) != row for row in reviewed):
-                raise ValueError('공유 파일에서 선택한 연결이 바뀌었습니다. 내용을 확인하고 다시 선택하세요.')
             title = '활성화 후 열기' if enable else '비활성화'
             message = (f'선택한 {len(selected)}개 연결을 MobaXterm에 복원하고 열까요?' if enable else
                        f'선택한 {len(selected)}개 연결을 MobaXterm 저장 목록에서 제거할까요?\n연결 정보는 공유 파일에 보관됩니다.')
@@ -1960,9 +1969,33 @@ class MainWindow(QMainWindow):
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
                 return
-            self.start_registration([], operation={'enable': enable, 'selected': selected}, approved_keys=self.saved_key_approvals)
+            self.start_registration([], operation={'enable': enable, 'selected': selected}, approved_keys=approved)
         self.perform(action)
         self.grid.refresh_states()
+
+    def review_moba_conflict(self, conflict):
+        def describe(row):
+            if row is None:
+                return '공유 목록에서 삭제됨'
+            return '\n'.join(core.HEADERS[core.FIELDS.index(field)] + ': ' + str(row.get(field, ''))
+                             for field in core.FIELDS if row.get(field))
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle('MobaXterm 연결 변경 확인')
+        dialog.setIcon(QMessageBox.Icon.Warning)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(conflict.existing['name'] + '\nMobaXterm에 저장된 정보가 다릅니다. 사용할 변경을 선택하세요.')
+        dialog.setInformativeText('공유 변경을 적용하거나 이 연결을 건너뛰고 나머지만 반영할 수 있습니다.')
+        dialog.setDetailedText('공유 정보\n' + describe(conflict.wanted) + '\n\n현재 MobaXterm\n' + describe(conflict.existing))
+        replace = dialog.addButton('공유 변경 적용', QMessageBox.ButtonRole.AcceptRole)
+        keep = dialog.addButton('이 연결 건너뛰기', QMessageBox.ButtonRole.ActionRole)
+        cancel = dialog.addButton('취소', QMessageBox.ButtonRole.RejectRole)
+        dialog.setDefaultButton(cancel)
+        dialog.exec()
+        if dialog.clickedButton() == replace:
+            return {'action': 'replace', 'sha256': conflict.record_sha256}
+        if dialog.clickedButton() == keep:
+            return {'action': 'keep', 'sha256': conflict.record_sha256}
+        return None
 
     def start_registration(self, rows, *, operation=None, approved_keys=()):
         if self.registration_thread is not None:
@@ -2005,9 +2038,25 @@ class MainWindow(QMainWindow):
             rows, managed, excluded = session_state.plan(managed or [], operation['selected'],
                                                         self.paused_identities(), enable=operation['enable'])
             operation = {**operation, 'excluded': excluded}
-        approved = self.review_key_paths(rows, approved_keys)
+        review_rows = (operation['selected'] if operation['enable'] else []) if operation else rows
+        approved = set() if operation and not operation['enable'] else self.review_key_paths(review_rows, approved_keys)
         if approved is None:
             return
+        decisions = {}
+        scope = {('resume' if operation['enable'] else 'pause'): operation['selected']} if operation else {}
+        disabled = [] if operation else [row for row in shared_file.clean(self.grid.rows()) if self.row_paused(row)]
+        if disabled:
+            scope['disabled'] = disabled
+        while True:
+            try:
+                integration.preview_registration(target, rows, managed, decisions=decisions, **scope)
+                break
+            except integration.BookmarkConflict as conflict:
+                choice = self.review_moba_conflict(conflict)
+                if choice is None:
+                    self.set_status('MobaXterm 반영을 취소했습니다.')
+                    return
+                decisions[conflict.key] = choice
         self.bulk_action.setEnabled(False)
         self.pause_action.setEnabled(False)
         self.resume_action.setEnabled(False)
@@ -2015,7 +2064,7 @@ class MainWindow(QMainWindow):
         self.centralWidget().setEnabled(False)
         self.set_status('MobaXterm 저장 목록을 갱신합니다.')
         thread = QThread(self)
-        worker = RegistrationWorker(target, rows, self.store.root, managed, operation, approved)
+        worker = RegistrationWorker(target, rows, self.store.root, managed, operation, approved, decisions, disabled)
         worker.moveToThread(thread)
         self.registration_thread, self.registration_worker = thread, worker
         self.registration_rows = copy.deepcopy(rows)
@@ -2033,6 +2082,8 @@ class MainWindow(QMainWindow):
         try:
             self.store.state["moba_target"] = result["target"]
             operation = self.registration_operation
+            skipped = {tuple(key) for key in result.get('skipped', [])}
+            self.registration_rows = [row for row in self.registration_rows if session_state.identity(row) not in skipped]
             if operation:
                 session_state.save_disabled(self.store, self.workspace.path, operation['excluded'])
             if self.workspace and self.workspace.path:
@@ -2047,12 +2098,15 @@ class MainWindow(QMainWindow):
             if operation:
                 if operation['enable']:
                     self.set_status(f"활성화 완료. 세션 {result.get('open_requested', 0)}개 열기를 요청했습니다." +
+                                    (f' 충돌 {len(skipped)}개는 기존 Moba 정보를 유지했습니다.' if skipped else '') +
                                     (' 열기 실패: ' + result['open_error'] if result.get('open_error') else ''),
                                     bool(result.get('open_error')))
                 else:
-                    self.set_status(f"{len(operation['selected'])}개 연결을 비활성화했습니다. 공유 파일에 보관 중입니다.")
+                    self.set_status(f"{len(operation['selected'])}개 세션을 MobaXterm 목록에서 제거했습니다. 연결은 보관되며 빈 폴더는 남을 수 있습니다.")
             else:
-                self.set_status(f"기존 MobaXterm에 {len(self.registration_rows)}개 세션을 반영했습니다.")
+                self.set_status(f"기존 MobaXterm에 {len(self.registration_rows)}개 세션을 반영했습니다." +
+                                (f' 비활성 {len(self.registration_worker.disabled)}개는 저장 목록에서 제외했습니다.' if self.registration_worker.disabled else '') +
+                                (f' 충돌 {len(skipped)}개는 기존 Moba 정보를 유지했습니다.' if skipped else ''))
         except (ValueError, OSError) as exc:
             self.set_status("MobaXterm 반영 완료. 도구 기록 저장 실패: " + str(exc), True)
         self.registration_thread.quit()
@@ -2084,10 +2138,8 @@ class MainWindow(QMainWindow):
                 if rows:
                     rows = core.validate_batch(rows)
                 if not rows and not self.workspace.applied:
-                    if any(self.row_paused(row) for row in shared_file.clean(self.grid.rows())):
-                        self.set_status('모든 연결이 비활성 상태입니다. 다시 사용할 연결을 선택하고 활성화 후 열기를 누르세요.')
-                        return
-                    raise ValueError('공유 파일에 연결을 추가하세요.')
+                    if not any(self.row_paused(row) for row in shared_file.clean(self.grid.rows())):
+                        raise ValueError('공유 파일에 연결을 추가하세요.')
                 if self.workspace.applied and rows != self.workspace.applied and not self.dry_run:
                     if QMessageBox.question(self, 'MobaXterm 반영',
                             '이 공유 파일에서 이전에 반영한 연결의 수정·삭제도 적용할까요? 다른 세션은 유지됩니다.',

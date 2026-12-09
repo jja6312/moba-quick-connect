@@ -75,17 +75,18 @@ class SessionStateTests(unittest.TestCase):
                 self.assertTrue(moba.same_connection(record, edited))
                 self.assertIn(b'MobaFont%10', record)
 
-    def test_external_change_blocks_pause_before_close(self):
+    def test_explicit_pause_snapshots_current_native_record_despite_stale_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
             ini = Path(tmp)/'Moba.ini'
             ini.write_bytes(core.export_bytes([row(user='external')]))
             before = ini.read_bytes()
             target = moba.Target('MobaXterm.exe', str(ini), str(ini))
-            with patch.object(moba, 'request_normal_close') as close:
-                with self.assertRaisesRegex(ValueError, '변경'):
-                    moba.register(target, [], Path(tmp)/'app', managed=[row()], pause=[row()])
-                close.assert_not_called()
-            self.assertEqual(ini.read_bytes(), before)
+            running = []
+            with patch.object(moba, 'matching_pids', side_effect=lambda _: running), patch.object(moba, 'restart', side_effect=lambda _: running.append(1)):
+                moba.register(target, [], Path(tmp)/'app', managed=[row()], pause=[row()])
+            self.assertNotIn(b'server=#', ini.read_bytes())
+            archive = Path(tmp)/'app/paused-records'/state.snapshot_name(target, row())
+            self.assertEqual(archive.read_bytes(), moba.bookmark_records(before)[state.identity(row())])
 
     def test_open_uses_verified_native_tree_and_requires_visible_record(self):
         with tempfile.TemporaryDirectory() as tmp:

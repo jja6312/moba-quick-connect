@@ -30,7 +30,10 @@ def run_case(exe, root, kind, shared, *, folder=r'Clients\Nested', bookmark_over
     ini, source = root/'Moba.ini', root/'sessions.mxtsessions'
     decoy_listener = socket.socket();decoy_listener.bind(('127.0.0.1', 0));decoy_listener.listen(1)
     decoy = {**row, 'folder': 'Other', 'port': str(decoy_listener.getsockname()[1])}
-    raw = core.export_bytes([row, decoy])
+    stale = core.normalize({**core.new_row(core.DEFAULTS), 'host': '127.0.0.1', 'port': '1', 'name': 'Unrelated stale draft',
+                            'bastion_host': '127.0.0.1', 'bastion_port': '1', 'bastion_key_path': r'C:\Example\missing-draft.key'})
+    changed = {**stale, 'user': 'native-edited', 'bastion_key_path': r'C:\Example\missing-native.key'}
+    raw = core.export_bytes([row, decoy, changed])
     settings = b'[Misc]\r\nSingleInstance=1\r\nAllowMultiInstances=0\r\nConfirmExit=0\r\nX11DisplayMode=0\r\n'
     if shared:
         source.write_bytes(b'[SharedSettings]\r\nAllowedEditors=*\r\n' + raw)
@@ -56,13 +59,15 @@ def run_case(exe, root, kind, shared, *, folder=r'Clients\Nested', bookmark_over
             raise ValueError('Native Moba startup was not detected; source not edited.')
         time.sleep(3)
         owned.update(integration.matching_pids(target))
-        receipt = integration.register(target, [], root/'qc', managed=[row], pause=[row])
+        receipt = integration.register(target, [stale], root/'qc', managed=[row, stale], pause=[row])
         records = integration.bookmark_records(source.read_bytes())
         result['paused'] = (row['folder'].casefold(), row['name'].casefold()) not in records
         result['unrelatedPreserved'] = integration.same_connection(records[('other', decoy['name'].casefold())], decoy)
         result['pauseBackup'] = bool(receipt['backup'])
-        receipt = integration.register(target, [row], root/'qc', managed=[], resume=[row])
+        result['unrelatedConflictPreserved'] = integration.same_connection(records[('quick connect', stale['name'].casefold())], changed)
+        receipt = integration.register(target, [row, stale], root/'qc', managed=[stale], resume=[row])
         result['restored'] = integration.active_view_contains(target, [row])
+        result['unrelatedConflictPreserved'] &= integration.same_connection(integration.bookmark_records(source.read_bytes())[('quick connect', stale['name'].casefold())], changed)
         owned.update(integration.matching_pids(target))
         def receive():
             try:
@@ -113,7 +118,13 @@ def run_case(exe, root, kind, shared, *, folder=r'Clients\Nested', bookmark_over
                     user.EnumChildWindows(hwnd,inspect_edit,0)
                 return True
             user.EnumWindows(inspect_dialog,0)
-        result['pass'] = bookmark_override is None and result['unrelatedPreserved'] and not result['decoyConnected'] and result['paused'] and result['restored'] and ((result['received'] and result.get('handshake') == kind) or result.get('rdpPasswordPromptOpened',False))
+        result['pass'] = bookmark_override is None and result['unrelatedPreserved'] and result['unrelatedConflictPreserved'] and not result['decoyConnected'] and result['paused'] and result['restored'] and ((result['received'] and result.get('handshake') == kind) or result.get('rdpPasswordPromptOpened',False))
+        if kind == 'SSH' and result['pass']:
+            # A locally inactive session can be re-added outside Quick Connect.
+            # Whole-document reflection must remove it even without old history.
+            integration.register(target, [], root/'qc', managed=[], disabled=[row])
+            result['bulkInactiveReapplied'] = (row['folder'].casefold(), row['name'].casefold()) not in integration.bookmark_records(source.read_bytes())
+            result['pass'] &= result['bulkInactiveReapplied']
     except Exception as exc:
         result['error'] = str(exc)
         result['pass'] = False
