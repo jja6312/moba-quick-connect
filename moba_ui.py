@@ -21,6 +21,11 @@ def item_buffer(item, text_address, bits):
     return struct.pack('<I4xQIIQiiiiQ', 1, item, 0, 0, text_address, CHARS, 0, 0, 0, 0)
 
 
+def matches_path(path, wanted, roots):
+    relative = tuple(part.casefold() for folder in path[1:-1] for part in folder.split('\\')) + (path[-1].casefold(),)
+    return path[0].casefold() in roots and relative == wanted
+
+
 class Tree:
     def __init__(self, user, hwnd, pid):
         self.user, self.hwnd, self.pid = user, hwnd, pid
@@ -108,7 +113,7 @@ class Tree:
         return tuple(reversed(parts))
 
 
-def open_bookmark(hwnd, row, *, roots=('User sessions', 'Sessions'), verify=lambda: True):
+def native_trees(hwnd):
     if os.name != 'nt':
         raise ValueError('MobaXterm 세션 열기는 Windows에서 사용할 수 있습니다.')
     user = ctypes.WinDLL('user32', use_last_error=True)
@@ -118,6 +123,7 @@ def open_bookmark(hwnd, row, *, roots=('User sessions', 'Sessions'), verify=lamb
     user.GetWindowThreadProcessId.argtypes = [W.HWND, ctypes.POINTER(W.DWORD)]
     user.SendMessageTimeoutW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM, W.UINT, W.UINT, ctypes.POINTER(ctypes.c_size_t)]
     user.SendMessageTimeoutW.restype = W.LPARAM
+    user.PostMessageW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
     pid = W.DWORD(); user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     controls = []
     @callback_type
@@ -129,25 +135,32 @@ def open_bookmark(hwnd, row, *, roots=('User sessions', 'Sessions'), verify=lamb
             controls.append(control)
         return True
     user.EnumChildWindows(hwnd, collect, 0)
+    return user, pid.value, controls
+
+
+def open_bookmark(hwnd, row, *, roots=('User sessions', 'Sessions'), verify=lambda: True):
+    user, pid, controls = native_trees(hwnd)
     wanted = tuple(part.casefold() for part in [*filter(None, row['folder'].split('\\')), row['name']])
     allowed = {root.casefold() for root in roots if root}
     matches = []
     for control in controls:
-        with Tree(user, control, pid.value) as tree:
+        with Tree(user, control, pid) as tree:
             for item, path in tree.nodes():
-                folded = tuple(part.casefold() for part in path)
-                if folded[0] in allowed and len(folded) > len(wanted) and folded[-len(wanted):] == wanted:
+                if matches_path(path, wanted, allowed):
                     matches.append((control, item, path))
     if len(matches) != 1:
         raise ValueError('MobaXterm 목록에서 해당 세션을 하나로 확인하지 못했습니다. 세션 목록이 열린 뒤 다시 시도하세요.')
     control, item, path = matches[0]
-    with Tree(user, control, pid.value) as tree:
+    with Tree(user, control, pid) as tree:
         if tree.path(item) != path or not verify():
             raise ValueError('열기 전에 MobaXterm 세션이 바뀌었습니다. 다시 확인하세요.')
         if not tree.send(0x110b, 9, item) or tree.send(0x110a, 9) != item:  # Select/caret
             raise ValueError('MobaXterm에서 세션을 선택하지 못했습니다.')
         if tree.path(item) != path:
             raise ValueError('선택한 MobaXterm 세션이 바뀌었습니다.')
-        tree.send(0x100, 13, 0x001c0001)  # VK_RETURN to this exact control only.
-        tree.send(0x101, 13, 0xc01c0001)
+        # Starting RDP can open a modal credential prompt; queue only the
+        # control's own key event rather than waiting on that user's dialog.
+        if not user.PostMessageW(control, 0x100, 13, 0x001c0001):
+            raise ValueError('MobaXterm 세션 열기 요청을 전달하지 못했습니다.')
+        user.PostMessageW(control, 0x101, 13, 0xc01c0001)
     return {'nativeTreeSelection': True}

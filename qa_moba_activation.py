@@ -28,7 +28,9 @@ def run_case(exe, root, kind, shared, *, folder=r'Clients\Nested', bookmark_over
     row = core.normalize({**core.new_row(core.DEFAULTS, kind), 'host': '127.0.0.1',
                           'port': str(port), 'name': 'QC Local Probe', 'folder': folder})
     ini, source = root/'Moba.ini', root/'sessions.mxtsessions'
-    raw = core.export_bytes([row])
+    decoy_listener = socket.socket();decoy_listener.bind(('127.0.0.1', 0));decoy_listener.listen(1)
+    decoy = {**row, 'folder': 'Other', 'port': str(decoy_listener.getsockname()[1])}
+    raw = core.export_bytes([row, decoy])
     settings = b'[Misc]\r\nSingleInstance=1\r\nAllowMultiInstances=0\r\nConfirmExit=0\r\nX11DisplayMode=0\r\n'
     if shared:
         source.write_bytes(b'[SharedSettings]\r\nAllowedEditors=*\r\n' + raw)
@@ -52,7 +54,9 @@ def run_case(exe, root, kind, shared, *, folder=r'Clients\Nested', bookmark_over
         time.sleep(3)
         owned.update(integration.matching_pids(target))
         receipt = integration.register(target, [], root/'qc', managed=[row], pause=[row])
-        result['paused'] = not integration.bookmark_records(source.read_bytes())
+        records = integration.bookmark_records(source.read_bytes())
+        result['paused'] = (row['folder'].casefold(), row['name'].casefold()) not in records
+        result['unrelatedPreserved'] = integration.same_connection(records[('other', decoy['name'].casefold())], decoy)
         result['pauseBackup'] = bool(receipt['backup'])
         receipt = integration.register(target, [row], root/'qc', managed=[], resume=[row])
         result['restored'] = integration.active_view_contains(target, [row])
@@ -77,13 +81,33 @@ def run_case(exe, root, kind, shared, *, folder=r'Clients\Nested', bookmark_over
                    subprocess.Popen([str(exe), '-i', target.ini, '-bookmark', bookmark_override], cwd=str(exe.parent)))
         if hasattr(request, 'pid'): owned.add(request.pid)
         worker.join(14)
-        result['pass'] = bookmark_override is None and result['paused'] and result['restored'] and result['received'] and result.get('handshake') == kind
+        decoy_listener.settimeout(.05)
+        result['decoyConnected'] = False
+        try:
+            wrong, _ = decoy_listener.accept();wrong.close();result['decoyConnected'] = True
+        except OSError:
+            pass
+        result['pass'] = bookmark_override is None and result['unrelatedPreserved'] and not result['decoyConnected'] and result['paused'] and result['restored'] and result['received'] and result.get('handshake') == kind
     except Exception as exc:
         result['error'] = str(exc)
         result['pass'] = False
     finally:
         if not result.get('pass'):
             try:
+                import ctypes
+                from ctypes import wintypes as W
+                hwnd = integration.wait_for_window(target, timeout=1)
+                user = ctypes.WinDLL('user32')
+                user.SetWindowPos.argtypes = [W.HWND, W.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, W.UINT]
+                user.SetWindowPos(hwnd, W.HWND(-1), 0, 0, 0, 0, 0x43)
+                time.sleep(.2)
+                if shared:
+                    import moba_ui
+                    native, pid, trees = moba_ui.native_trees(hwnd)
+                    result['nativePaths'] = []
+                    for tree_hwnd in trees:
+                        with moba_ui.Tree(native, tree_hwnd, pid) as tree:
+                            result['nativePaths'].extend([path for _, path in tree.nodes()])
                 from PySide6.QtWidgets import QApplication
                 application = QApplication.instance() or QApplication([])
                 application.processEvents()
@@ -94,7 +118,7 @@ def run_case(exe, root, kind, shared, *, folder=r'Clients\Nested', bookmark_over
                     screen.grabWindow(0).save(str(destination/(root.name + '.png')))
             except Exception as exc:
                 result['captureError'] = str(exc)
-        listener.close()
+        listener.close();decoy_listener.close()
         owned.update(integration.matching_pids(target))
         for pid in owned:
             subprocess.run(['taskkill', '/PID', str(pid), '/T', '/F'], capture_output=True)

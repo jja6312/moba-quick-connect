@@ -18,6 +18,15 @@ class NativeTreeAbiTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from('<Q', raw, 24)[0], 0x23456789a)
         self.assertEqual(struct.unpack_from('<i', raw, 32)[0], moba_ui.CHARS)
 
+    def test_exact_folder_identity_never_matches_another_ancestor_or_root_name(self):
+        roots = {'user sessions'}
+        self.assertTrue(moba_ui.matches_path(('User sessions', 'app'), ('app',), roots))
+        self.assertFalse(moba_ui.matches_path(('User sessions', 'Other', 'app'), ('app',), roots))
+        self.assertTrue(moba_ui.matches_path(('User sessions', 'Clients', 'Nested', 'app'), ('clients', 'nested', 'app'), roots))
+        self.assertTrue(moba_ui.matches_path(('User sessions', r'Clients\Nested', 'app'), ('clients', 'nested', 'app'), roots))
+        self.assertFalse(moba_ui.matches_path(('User sessions', 'Other', 'Clients', 'Nested', 'app'), ('clients', 'nested', 'app'), roots))
+        self.assertFalse(moba_ui.matches_path(('File browser', 'app'), ('app',), roots))
+
     def test_invalid_32_bit_address_cannot_wrap_into_unrelated_memory(self):
         with self.assertRaises(struct.error):
             moba_ui.item_buffer(1, 0x100000000, 32)
