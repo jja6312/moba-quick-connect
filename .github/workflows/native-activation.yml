@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: ['codex/**']
-    paths: ['integration.py', 'moba_ui.py', 'session_state.py', 'qa_moba_activation.py', 'qa_moba_command_matrix.py', '.github/workflows/native-activation.yml']
+    paths: ['integration.py', 'moba_ui.py', 'session_state.py', 'qa_moba_activation.py', 'qa_moba_command_matrix.py', 'qa_moba_shared_schema.py', '.github/workflows/native-activation.yml']
 permissions:
   contents: read
 jobs:
@@ -26,11 +26,15 @@ jobs:
           Expand-Archive "$nativeDir/moba.zip" "$nativeDir/app"
           $mobaExe = (Get-ChildItem "$nativeDir/app" -Filter 'MobaXterm*.exe' -Recurse | Select-Object -First 1).FullName
           python qa_moba_activation.py --exe $mobaExe --output qa/native-activation.json --execute
+          $proofResult = $LASTEXITCODE
+          python qa_moba_shared_schema.py --exe $mobaExe
+          exit $proofResult
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: native-activation
           path: |
             qa/native-activation.json
+            qa/shared-schema.json
             qa/native-diagnostics/
           retention-days: 7

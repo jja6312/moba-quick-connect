@@ -86,6 +86,18 @@ class Tree:
             raise OSError('Native control result unavailable')
         return data.raw.decode('utf-16-le').split('\0', 1)[0]
 
+    def rectangle(self, item):
+        raw = struct.pack('<I' if self.bits == 32 else '<Q', item).ljust(16, b'\0')
+        count = ctypes.c_size_t()
+        if not self.kernel.WriteProcessMemory(self.process, self.address, raw, len(raw), ctypes.byref(count)):
+            raise OSError('Native item rectangle query failed')
+        if not self.send(0x1104, 1, self.address):  # TVM_GETITEMRECT, text bounds
+            raise ValueError('MobaXterm 세션의 위치를 확인하지 못했습니다.')
+        result = ctypes.create_string_buffer(16)
+        if not self.kernel.ReadProcessMemory(self.process, self.address, result, 16, ctypes.byref(count)):
+            raise OSError('Native item rectangle unavailable')
+        return struct.unpack('<iiii', result.raw)
+
     def nodes(self):
         stack = [(self.send(0x110a, 0), ())]  # TVGN_ROOT
         visited = set()
@@ -139,17 +151,26 @@ def native_trees(hwnd):
 
 
 def open_bookmark(hwnd, row, *, roots=('User sessions', 'Sessions'), verify=lambda: True):
-    user, pid, controls = native_trees(hwnd)
     wanted = tuple(part.casefold() for part in [*filter(None, row['folder'].split('\\')), row['name']])
     allowed = {root.casefold() for root in roots if root}
-    matches = []
-    for control in controls:
-        with Tree(user, control, pid) as tree:
-            for item, path in tree.nodes():
-                if matches_path(path, wanted, allowed):
-                    matches.append((control, item, path))
-    if len(matches) != 1:
-        raise ValueError('MobaXterm 목록에서 해당 세션을 하나로 확인하지 못했습니다. 세션 목록이 열린 뒤 다시 시도하세요.')
+    deadline = time.monotonic() + 12
+    while True:
+        if not verify():
+            raise ValueError('MobaXterm 세션이 바뀌었습니다. 다시 확인하세요.')
+        user, pid, controls = native_trees(hwnd)
+        matches = []
+        for control in controls:
+            with Tree(user, control, pid) as tree:
+                for item, path in tree.nodes():
+                    if matches_path(path, wanted, allowed):
+                        matches.append((control, item, path))
+        if len(matches) > 1:
+            raise ValueError('MobaXterm 목록에 같은 세션이 여러 개 있습니다. 이름을 구분하세요.')
+        if matches:
+            break
+        if time.monotonic() >= deadline:
+            raise ValueError('MobaXterm 목록에서 해당 세션을 확인하지 못했습니다. 세션 목록이 열린 뒤 다시 시도하세요.')
+        time.sleep(.15)
     control, item, path = matches[0]
     with Tree(user, control, pid) as tree:
         if tree.path(item) != path or not verify():
@@ -158,9 +179,19 @@ def open_bookmark(hwnd, row, *, roots=('User sessions', 'Sessions'), verify=lamb
             raise ValueError('MobaXterm에서 세션을 선택하지 못했습니다.')
         if tree.path(item) != path:
             raise ValueError('선택한 MobaXterm 세션이 바뀌었습니다.')
-        # Starting RDP can open a modal credential prompt; queue only the
-        # control's own key event rather than waiting on that user's dialog.
-        if not user.PostMessageW(control, 0x100, 13, 0x001c0001):
-            raise ValueError('MobaXterm 세션 열기 요청을 전달하지 못했습니다.')
-        user.PostMessageW(control, 0x101, 13, 0xc01c0001)
+        tree.send(0x1114, 0, item)  # TVM_ENSUREVISIBLE
+        left, top, right, bottom = tree.rectangle(item)
+        user.GetClientRect.argtypes = [W.HWND, ctypes.POINTER(W.RECT)]
+        client = W.RECT()
+        if not user.GetClientRect(control, ctypes.byref(client)):
+            raise OSError('Native tree bounds unavailable')
+        x, y = max(2, min(left + 4, client.right - 2)), (top + bottom) // 2
+        if not (0 <= x < client.right and 0 <= y < client.bottom and x < 32768 and y < 32768):
+            raise ValueError('선택한 MobaXterm 세션이 화면에 표시되지 않았습니다.')
+        point = x | (y << 16)
+        # A normal double-click sent only to this control, without moving the
+        # system cursor or sending a key to another application's focused field.
+        for message, buttons in ((0x201, 1), (0x202, 0), (0x203, 1), (0x202, 0)):
+            if not user.PostMessageW(control, message, buttons, point):
+                raise ValueError('MobaXterm 세션 열기 요청을 전달하지 못했습니다.')
     return {'nativeTreeSelection': True}

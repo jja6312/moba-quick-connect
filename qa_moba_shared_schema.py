@@ -1,0 +1,105 @@
+"""Create a synthetic native shared-session profile through Moba's own UI."""
+import argparse
+import ctypes
+from ctypes import wintypes as W
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+import core
+import integration
+
+
+def main():
+    parser=argparse.ArgumentParser();parser.add_argument('--exe',type=Path,required=True)
+    args=parser.parse_args();output=Path('qa/shared-schema.json');output.parent.mkdir(exist_ok=True)
+    report={}
+    user=ctypes.WinDLL('user32',use_last_error=True)
+    cb=ctypes.WINFUNCTYPE(W.BOOL,W.HWND,W.LPARAM)
+    user.EnumWindows.argtypes=[cb,W.LPARAM];user.EnumChildWindows.argtypes=[W.HWND,cb,W.LPARAM]
+    user.GetWindowThreadProcessId.argtypes=[W.HWND,ctypes.POINTER(W.DWORD)]
+    user.GetWindowTextW.argtypes=[W.HWND,W.LPWSTR,ctypes.c_int];user.GetClassNameW.argtypes=[W.HWND,W.LPWSTR,ctypes.c_int]
+    user.IsWindowVisible.argtypes=[W.HWND];user.GetWindowRect.argtypes=[W.HWND,ctypes.POINTER(W.RECT)]
+    user.GetMenu.argtypes=[W.HWND];user.GetMenu.restype=W.HMENU
+    user.GetSubMenu.argtypes=[W.HMENU,ctypes.c_int];user.GetSubMenu.restype=W.HMENU
+    user.GetMenuItemCount.argtypes=[W.HMENU];user.GetMenuItemID.argtypes=[W.HMENU,ctypes.c_int];user.GetMenuItemID.restype=W.UINT
+    user.GetMenuStringW.argtypes=[W.HMENU,W.UINT,W.LPWSTR,ctypes.c_int,W.UINT]
+    user.PostMessageW.argtypes=[W.HWND,W.UINT,W.WPARAM,W.LPARAM]
+    user.SendMessageTimeoutW.argtypes=[W.HWND,W.UINT,W.WPARAM,W.LPARAM,W.UINT,W.UINT,ctypes.POINTER(ctypes.c_size_t)]
+    def text(hwnd):
+        value=ctypes.create_unicode_buffer(1024);user.GetWindowTextW(hwnd,value,len(value));return value.value
+    def info(hwnd):
+        kind=ctypes.create_unicode_buffer(256);bounds=W.RECT();user.GetClassNameW(hwnd,kind,len(kind));user.GetWindowRect(hwnd,ctypes.byref(bounds))
+        return {'hwnd':hwnd,'text':text(hwnd),'class':kind.value,'bounds':[bounds.left,bounds.top,bounds.right,bounds.bottom]}
+    def children(hwnd):
+        values=[]
+        @cb
+        def collect(child,_):
+            if user.IsWindowVisible(child):values.append(info(child))
+            return True
+        user.EnumChildWindows(hwnd,collect,0);return values
+    def dialogs(pids,main_hwnd):
+        values=[]
+        @cb
+        def collect(hwnd,_):
+            pid=W.DWORD();user.GetWindowThreadProcessId(hwnd,ctypes.byref(pid))
+            if pid.value in pids and hwnd!=main_hwnd and user.IsWindowVisible(hwnd):
+                item=info(hwnd)
+                if item['bounds'][2]-item['bounds'][0]>300 and item['bounds'][3]-item['bounds'][1]>150:
+                    item['children']=children(hwnd);values.append(item)
+            return True
+        user.EnumWindows(collect,0);return values
+    def menus(handle, parents=()):
+        values=[]
+        for index in range(user.GetMenuItemCount(handle)):
+            label=ctypes.create_unicode_buffer(512);user.GetMenuStringW(handle,index,label,len(label),0x400)
+            path=(*parents,label.value);sub=user.GetSubMenu(handle,index)
+            values.append({'id':user.GetMenuItemID(handle,index),'path':path})
+            if sub:values.extend(menus(sub,path))
+        return values
+    def click(hwnd): user.PostMessageW(hwnd,0xf5,0,0);time.sleep(.4)
+    def button(dialog, wanted):
+        return next((item['hwnd'] for item in children(dialog) if item['text'].replace('&','').strip().casefold() in wanted and 'button' in item['class'].casefold()),None)
+    with tempfile.TemporaryDirectory(prefix='qc-native-schema-') as temporary:
+        root=Path(temporary).resolve();ini=root/'Moba.ini';source=root/'source.mxtsessions'
+        row=core.normalize({**core.new_row(core.DEFAULTS),'name':'QC Schema','host':'127.0.0.1','port':'1'})
+        source.write_bytes(b'[SharedSettings]\r\nAllowedEditors=*\r\n'+core.export_bytes([row]))
+        ini.write_bytes(b'[Misc]\r\nSingleInstance=1\r\nAllowMultiInstances=0\r\nConfirmExit=0\r\n')
+        target=integration.Target(str(args.exe.resolve()),str(ini),str(ini))
+        process=subprocess.Popen([str(args.exe),'-i',str(ini),'-noX']);owned={process.pid}
+        try:
+            hwnd=integration.wait_for_window(target);owned.update(integration.matching_pids(target))
+            items=menus(user.GetMenu(hwnd));report['sharedMenus']=[item for item in items if 'shared' in ' '.join(item['path']).casefold()]
+            entry=next(item for item in report['sharedMenus'] if 'manage' in ' '.join(item['path']).casefold())
+            user.PostMessageW(hwnd,0x111,entry['id'],0);time.sleep(.6)
+            current=dialogs(integration.matching_pids(target),hwnd);report['manager']=current
+            manager=current[0]['hwnd'];add=button(manager,{'add','add...'})
+            if not add:raise ValueError('No Add button')
+            click(add);current=dialogs(integration.matching_pids(target),hwnd);report['editor']=current
+            editor=next(item['hwnd'] for item in current if item['hwnd']!=manager)
+            fields=sorted([item for item in children(editor) if item['class'].casefold() in ('tedit','tmaskedit') and not item['text'].isdigit()],key=lambda item:(item['bounds'][1],item['bounds'][0]))
+            if len(fields)!=2:raise ValueError('Expected two local-file editor fields')
+            for item,value in zip(fields,('QC Shared',str(source))):
+                result=ctypes.c_size_t();buffer=ctypes.create_unicode_buffer(value)
+                if not user.SendMessageTimeoutW(item['hwnd'],0xc,0,ctypes.addressof(buffer),3,2000,ctypes.byref(result)):raise ValueError('SetText failed')
+            ok=button(editor,{'ok','save','save and apply'})
+            if not ok:raise ValueError('No editor Save button')
+            click(ok);report['afterEditor']=dialogs(integration.matching_pids(target),hwnd)
+            save=button(manager,{'ok','save','save and apply','close'})
+            if save:click(save)
+            integration.request_normal_close(integration.matching_pids(target))
+            deadline=time.monotonic()+10
+            while integration.matching_pids(target) and time.monotonic()<deadline:time.sleep(.1)
+            report['cleanExit']=not integration.matching_pids(target)
+            raw=ini.read_bytes();report['fixtureIni']=str(ini);report['fixtureSource']=str(source)
+            report['iniTemplate']=integration.decode(raw)
+        except Exception as exc:
+            report['error']=str(exc)
+        finally:
+            owned.update(integration.matching_pids(target))
+            for pid in owned:subprocess.run(['taskkill','/PID',str(pid),'/T','/F'],capture_output=True)
+    output.write_text(json.dumps(report,indent=2)+'\n');print(json.dumps(report),flush=True)
+
+
+if __name__=='__main__':main()
