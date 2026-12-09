@@ -17,7 +17,7 @@ import uuid
 
 from vendor import mobaxterm_sessions as codec
 
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 FIELDS = ("host", "protocol", "name", "user", "port", "key_path", "folder",
           "bastion_host", "bastion_user", "bastion_port", "bastion_key_path")
 HEADERS = ("접속 IP", "방식", "연결 이름", "사용자", "포트", "SSH 키 경로", "저장 폴더",
@@ -37,8 +37,38 @@ def default_state():
 
 
 def key_identity(path):
-    expanded = os.path.expandvars(os.path.expanduser(str(path).strip()))
+    expanded = key_path_value(path)
     return ntpath.normcase(ntpath.normpath(os.path.abspath(expanded)))
+
+
+def key_path_value(value):
+    value = str(value or '').strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+        value = value[1:-1].strip()
+    for marker, variable in (('_LocalAppDataDir_', 'LOCALAPPDATA'), ('_ProfileDir_', 'USERPROFILE')):
+        if os.environ.get(variable):
+            value = re.sub(re.escape(marker), lambda _: os.environ[variable], value, flags=re.I)
+    return os.path.expanduser(ntpath.expandvars(os.path.expandvars(value)))
+
+
+def missing_key_files(rows):
+    """Inspect file metadata only, including a collapsed Bastion key."""
+    missing = []
+    for index, source in enumerate(rows, 1):
+        if not str(source.get('host', '')).strip():
+            continue
+        row = normalize(source)
+        for field in ('key_path', 'bastion_key_path'):
+            path = row[field]
+            if not path:
+                continue
+            try:
+                exists = Path(path).is_file()
+            except OSError:
+                exists = False
+            if not exists:
+                missing.append({'row': index, 'name': row['name'], 'field': field, 'path': path})
+    return missing
 
 
 def local_root():
@@ -90,11 +120,12 @@ def new_row(profile, protocol="SSH"):
     return {"host": "", "protocol": protocol, "name": "", **copy.deepcopy(profile[protocol])}
 
 
-def normalize(row, *, check_keys=False):
+def normalize(row, *, check_keys=False, allow_missing_keys=()):
     protocol = str(row.get("protocol", "SSH")).strip().upper()
     if protocol not in DEFAULTS:
         raise ValueError("방식은 SSH 또는 RDP를 선택하세요.")
-    result = {f: safe_text(row.get(f, ""), HEADERS[FIELDS.index(f)], folder=f == "folder") for f in FIELDS}
+    result = {f: safe_text(key_path_value(row.get(f, '')) if f in ('key_path', 'bastion_key_path') else row.get(f, ""),
+                           HEADERS[FIELDS.index(f)], folder=f == "folder") for f in FIELDS}
     result["protocol"] = protocol
     result["host"] = host_value(result["host"])
     result["port"] = port_value(result["port"] or DEFAULTS[protocol]["port"])
@@ -114,19 +145,19 @@ def normalize(row, *, check_keys=False):
         for field in FIELDS[7:]:
             result[field] = ""
     if check_keys:
-        for field in ("key_path", "bastion_key_path"):
-            if result[field] and not Path(os.path.expandvars(os.path.expanduser(result[field]))).is_file():
-                raise ValueError(f"{HEADERS[FIELDS.index(field)]}: 파일을 찾을 수 없습니다. 경로를 확인하세요.")
+        for issue in missing_key_files([result]):
+            if key_identity(issue['path']) not in allow_missing_keys:
+                raise ValueError(f"{HEADERS[FIELDS.index(issue['field'])]}: 파일을 찾을 수 없습니다.\n{issue['path']}")
     return result
 
 
-def validate_batch(rows, *, check_keys=False):
+def validate_batch(rows, *, check_keys=False, allow_missing_keys=()):
     valid, errors, seen = [], [], set()
     for index, row in enumerate(rows, 1):
         if not str(row.get("host", "")).strip():
             continue
         try:
-            item = normalize(row, check_keys=check_keys)
+            item = normalize(row, check_keys=check_keys, allow_missing_keys=allow_missing_keys)
             identity = (item["folder"].casefold(), item["name"].casefold())
             if identity in seen:
                 raise ValueError("같은 폴더에 같은 연결 이름이 있습니다.")
@@ -230,6 +261,14 @@ class Store:
         favorite = self.favorite_key(path) if path else None
         return favorite["name"] if favorite else str(path)
 
+    def resolve_key_input(self, value):
+        value = key_path_value(value)
+        matches = {item['path'] for item in self.state['favorite_keys'] if item['name'] == value}
+        # An explicit path wins. Duplicate aliases must be selected in the list.
+        if len(matches) == 1 and not any(c in value for c in ('/', '\\', ':')):
+            return key_path_value(next(iter(matches)))
+        return value
+
     def set_theme(self, theme, accent=None):
         if theme not in ("purple", "blue", "teal", "amber", "rose", "slate", "light", "custom"):
             raise ValueError("지원하지 않는 테마입니다.")
@@ -245,7 +284,7 @@ class Store:
             raise
 
     def add_favorite_key(self, path, name=None):
-        path = safe_text(path, "SSH 키 경로")
+        path = safe_text(key_path_value(path), "SSH 키 경로")
         if not path:
             raise ValueError("키 파일을 선택하세요.")
         path = os.path.normpath(os.path.abspath(os.path.expandvars(os.path.expanduser(path))))
@@ -300,8 +339,8 @@ class Store:
             if os.path.exists(temporary):
                 os.unlink(temporary)
 
-    def add(self, rows):
-        rows = validate_batch(rows, check_keys=True)
+    def add(self, rows, *, allow_missing_keys=()):
+        rows = validate_batch(rows, check_keys=True, allow_missing_keys=allow_missing_keys)
         existing = {(c["folder"].casefold(), c["name"].casefold()): c for c in self.state["connections"]}
         for row in rows:
             identity = (row["folder"].casefold(), row["name"].casefold())

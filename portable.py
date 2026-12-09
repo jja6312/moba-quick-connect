@@ -38,8 +38,8 @@ def _read_key(path):
     return data
 
 
-def export_bundle(target, rows, favorites=(), *, overwrite=False):
-    rows = core.validate_batch(rows, check_keys=True)
+def export_bundle(target, rows, favorites=(), *, overwrite=False, allow_missing_keys=()):
+    rows = core.validate_batch(rows, check_keys=True, allow_missing_keys=allow_missing_keys)
     keys, names, packed, paths = {}, {}, [], {}
     aliases = {core.key_identity(item['path']): item['name'] for item in favorites}
     for row in rows:
@@ -48,6 +48,9 @@ def export_bundle(target, rows, favorites=(), *, overwrite=False):
             if not row[field]:
                 continue
             identity = core.key_identity(row[field])
+            if identity in allow_missing_keys:
+                copy[field] = ''
+                continue
             if identity not in paths:
                 data = _read_key(row[field])
                 name = 'keys/' + hashlib.sha256(data).hexdigest() + '.key'

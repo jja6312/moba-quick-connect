@@ -153,6 +153,17 @@ class FavoriteInterfaceTests(unittest.TestCase):
             self.assertEqual(picker.text(), str(self.key))
             self.assertEqual(self.window.settings_form.get_row()['key_path'], str(self.key))
 
+    def test_replacing_alias_with_quoted_full_path_commits_new_path(self):
+        self.add_favorite()
+        other = self.root/'another key.pem'; other.touch()
+        grid, picker = self.open_grid_key(0)
+        picker.choose_index(0)
+        editor = picker.combo.lineEdit()
+        editor.selectAll()
+        QTest.keyClicks(editor, '"'+str(other)+'"')
+        grid.commit_editor()
+        self.assertEqual(core.normalize({**grid.rows()[0], 'host':'192.0.2.1'})['key_path'], str(other))
+
     def test_same_filename_choices_keep_their_own_paths(self):
         other = self.root / 'other' / self.key.name
         other.parent.mkdir()

@@ -4,6 +4,8 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 import app as ui
@@ -107,3 +109,62 @@ class SessionInterfaceTests(unittest.TestCase):
             worker.run()
         self.assertEqual(received[0]['open_requested'], 0)
         self.assertIn('open failed', received[0]['open_error'])
+
+    def test_actual_row_toggle_changes_only_that_row_without_selecting_it(self):
+        self.window.show(); self.app.processEvents()
+        toggle = self.window.grid.verticalHeader().toggles[1]
+        QTest.mouseClick(toggle, Qt.MouseButton.LeftButton)
+        self.assertTrue(self.window.row_paused(row(name='other', host='192.0.2.11')))
+        self.assertFalse(self.window.row_paused(row()))
+        self.assertFalse(toggle.isChecked())
+        QTest.mouseClick(toggle, Qt.MouseButton.LeftButton)
+        self.assertFalse(self.window.row_paused(row(name='other', host='192.0.2.11')))
+        self.assertTrue(toggle.isChecked())
+
+    def test_global_controls_update_every_connection_including_unselected_rows(self):
+        self.window.pause_action.click()
+        self.assertTrue(all(self.window.row_paused(r) for r in self.window.grid.rows()))
+        self.window.resume_action.click()
+        self.assertFalse(any(self.window.row_paused(r) for r in self.window.grid.rows()))
+        self.assertEqual(len(self.window.workspace.applied), 2)
+        with patch.object(self.window, 'start_registration') as start:
+            self.window.resume_action.click()
+            start.assert_not_called()
+
+    def test_cancel_row_toggle_restores_visible_state(self):
+        self.window.show(); self.app.processEvents()
+        self.window.dry_run = False
+        toggle = self.window.grid.verticalHeader().toggles[0]
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No):
+            toggle.click()
+        self.assertTrue(toggle.isChecked())
+        self.assertFalse(self.window.row_paused(row()))
+
+    def test_missing_key_ok_continues_registration_and_keeps_local_path(self):
+        missing = str(self.root/'missing.pem')
+        self.window.grid.set_rows([row(key_path=missing)])
+        self.window.workspace.include_keys = True
+        with patch.object(QMessageBox, 'exec', return_value=QMessageBox.StandardButton.Ok) as warning, patch.object(self.window, 'start_registration') as start:
+            self.window.register_bulk()
+        warning.assert_called_once()
+        self.assertEqual(start.call_args.kwargs['approved_keys'], {core.key_identity(missing)})
+        self.assertEqual(start.call_args.args[0][0]['key_path'], missing)
+        self.assertEqual(shared_file.read(self.window.workspace.path)[1].keys, {})
+
+    def test_missing_key_cancel_preserves_shared_file_and_does_not_register(self):
+        before = self.window.workspace.path.read_bytes()
+        self.window.grid.set_rows([row(key_path=str(self.root/'missing.pem'))])
+        with patch.object(QMessageBox, 'exec', return_value=QMessageBox.StandardButton.Cancel), patch.object(self.window, 'start_registration') as start:
+            self.window.register_bulk()
+            start.assert_not_called()
+        self.assertEqual(self.window.workspace.path.read_bytes(), before)
+
+    def test_worker_carries_reviewed_path_through_registration_and_native_open(self):
+        missing = str(self.root/'missing.pem'); selected = row(key_path=missing)
+        approved = {core.key_identity(missing)}
+        target = integration.Target('MobaXterm.exe', 'profile.ini', 'sessions.ini')
+        worker = ui.RegistrationWorker(target, [selected], self.store.root, [], {'enable': True, 'selected': [selected]}, approved)
+        with patch.object(integration, 'register', return_value={'target': target.to_dict()}) as register, patch.object(integration, 'open_session') as opened:
+            worker.run()
+            self.assertEqual(register.call_args.kwargs['allow_missing_keys'], approved)
+            self.assertEqual(opened.call_args.kwargs['allow_missing_keys'], approved)
