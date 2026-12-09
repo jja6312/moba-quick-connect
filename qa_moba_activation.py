@@ -17,16 +17,16 @@ import core
 import integration
 
 
-def run_case(exe, root, kind, shared):
+def run_case(exe, root, kind, shared, *, folder=r'Clients\Nested', bookmark_override=None):
     root.mkdir()
     listener = socket.socket()
     listener.bind(('127.0.0.1', 0))
     listener.listen(1)
-    listener.settimeout(25)
-    result = {'protocol': kind, 'shared': shared, 'received': False}
+    listener.settimeout(9)
+    result = {'protocol': kind, 'shared': shared, 'folder': folder, 'bookmarkOverride': bookmark_override, 'received': False}
     port = listener.getsockname()[1]
     row = core.normalize({**core.new_row(core.DEFAULTS, kind), 'host': '127.0.0.1',
-                          'port': str(port), 'name': 'QC Local Probe', 'folder': r'Clients\Nested'})
+                          'port': str(port), 'name': 'QC Local Probe', 'folder': folder})
     ini, source = root/'Moba.ini', root/'sessions.mxtsessions'
     raw = core.export_bytes([row])
     settings = b'[Misc]\r\nSingleInstance=1\r\nAllowMultiInstances=0\r\nConfirmExit=0\r\nX11DisplayMode=0\r\n'
@@ -73,14 +73,27 @@ def run_case(exe, root, kind, shared):
                 listener.close()
         worker = threading.Thread(target=receive, daemon=True)
         worker.start()
-        request = integration.open_session(target, row)
+        request = (integration.open_session(target, row) if bookmark_override is None else
+                   subprocess.Popen([str(exe), '-i', target.ini, '-bookmark', bookmark_override], cwd=str(exe.parent)))
         owned.add(request.pid)
-        worker.join(30)
-        result['pass'] = result['paused'] and result['restored'] and result['received'] and result.get('handshake') == kind
+        worker.join(14)
+        result['pass'] = bookmark_override is None and result['paused'] and result['restored'] and result['received'] and result.get('handshake') == kind
     except Exception as exc:
         result['error'] = str(exc)
         result['pass'] = False
     finally:
+        if not result.get('pass'):
+            try:
+                from PySide6.QtWidgets import QApplication
+                application = QApplication.instance() or QApplication([])
+                application.processEvents()
+                screen = application.primaryScreen()
+                if screen:
+                    destination = Path('qa/native-diagnostics')
+                    destination.mkdir(parents=True, exist_ok=True)
+                    screen.grabWindow(0).save(str(destination/(root.name + '.png')))
+            except Exception as exc:
+                result['captureError'] = str(exc)
         listener.close()
         owned.update(integration.matching_pids(target))
         for pid in owned:
@@ -101,8 +114,13 @@ def main():
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='qc-native-activation-') as temporary:
         results = []
-        for index, (kind, shared) in enumerate([('SSH', False), ('RDP', False), ('SSH', True)]):
-            result = run_case(args.exe, Path(temporary)/str(index), kind, shared)
+        cases = [('SSH', False, '', None), ('SSH', False, r'Clients\Nested', None),
+                 ('SSH', False, r'Clients\Nested', 'QC Local Probe'),
+                 ('RDP', False, r'Clients\Nested', None),
+                 ('SSH', True, r'Clients\Nested', r'QC Shared\Clients\Nested\QC Local Probe')]
+        for index, (kind, shared, folder, override) in enumerate(cases):
+            result = run_case(args.exe, Path(temporary)/str(index), kind, shared,
+                              folder=folder, bookmark_override=override)
             results.append(result)
             print(json.dumps(result), flush=True)
     report = {'scope': 'CI-owned Home Edition, nested bookmarks, loopback handshakes only; no authentication',
