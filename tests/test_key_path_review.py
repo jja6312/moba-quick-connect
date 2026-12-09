@@ -28,7 +28,7 @@ class KeyPathReviewTests(unittest.TestCase):
     def test_quoted_existing_path_and_environment_reference_are_real_paths(self):
         with patch.dict(os.environ, {'QC_TEST_KEYS': str(self.root)}):
             for value in ('"' + str(self.key) + '"', "'" + str(self.key) + "'", '%QC_TEST_KEYS%/' + self.key.name):
-                self.assertEqual(core.normalize(row(key_path=value), check_keys=True)['key_path'], str(self.key))
+                self.assertEqual(Path(core.normalize(row(key_path=value), check_keys=True)['key_path']), self.key)
 
     def test_unique_alias_resolves_but_typed_path_and_ambiguous_alias_do_not_guess(self):
         store = core.Store(self.root/'pc')
