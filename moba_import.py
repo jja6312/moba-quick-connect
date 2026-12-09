@@ -76,6 +76,8 @@ def read_snapshot(path):
     for section, _, _ in integration.sections(raw):
         if re.fullmatch(r'SharedSessions\d+', section, re.I):
             values = {k.casefold(): v for k, v in integration.section_values(raw, section).items()}
+            if values.get('backendproto', '0') not in ('', '0'):
+                raise ValueError('외부 주소의 공유 세션은 내려받은 파일을 직접 선택하세요.')
             if values.get('filepath'):
                 paths.append(Path(absolute_reference(values['filepath'], root.parent)))
     rows, sources, seen_paths, total, skipped = [], {}, set(), 0, 0

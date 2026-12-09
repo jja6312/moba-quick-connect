@@ -73,7 +73,10 @@ def shared_files(ini):
     result = []
     for name, _, _ in sections(raw):
         if re.fullmatch(r"SharedSessions\d+", name, re.I):
-            value = section_values(raw, name).get("FilePath", "")
+            settings = section_values(raw, name)
+            if settings.get('BackendProto', '0') not in ('', '0'):
+                raise ValueError('외부 서버의 공유 세션은 직접 반영할 수 없습니다. 로컬 세션 파일을 사용하세요.')
+            value = settings.get("FilePath", "")
             if value and "://" not in value:
                 value = expand_moba_dirs(value)
                 if os.name != 'nt':
@@ -538,8 +541,6 @@ def open_session(target, row):
         user.SetForegroundWindow(hwnd)
     if not active_view_contains(target, [row]):
         raise ValueError('복원된 MobaXterm 세션을 확인한 뒤 다시 열어주세요.')
-    if any(separator in row['name'] for separator in ('\\', '/')):
-        raise ValueError('연결 이름의 경로 구분자를 제거한 뒤 다시 열어주세요.')
     views = [Path(target.ini), *(path for _, path in shared_files(target.ini))]
     matches = sum(session_state.identity(row) in bookmark_records(path.read_bytes())
                   for path in dict.fromkeys(views) if path.is_file())

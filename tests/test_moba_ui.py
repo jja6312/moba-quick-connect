@@ -26,6 +26,8 @@ class NativeTreeAbiTests(unittest.TestCase):
         self.assertTrue(moba_ui.matches_path(('User sessions', r'Clients\Nested', 'app'), ('clients', 'nested', 'app'), roots))
         self.assertFalse(moba_ui.matches_path(('User sessions', 'Other', 'Clients', 'Nested', 'app'), ('clients', 'nested', 'app'), roots))
         self.assertFalse(moba_ui.matches_path(('File browser', 'app'), ('app',), roots))
+        self.assertTrue(moba_ui.matches_path(('User sessions', 'server / literal'), ('server / literal',), roots))
+        self.assertFalse(moba_ui.matches_path(('User sessions', 'server', 'literal'), ('server / literal',), roots))
 
     def test_invalid_32_bit_address_cannot_wrap_into_unrelated_memory(self):
         with self.assertRaises(struct.error):

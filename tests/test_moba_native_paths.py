@@ -17,6 +17,15 @@ class NativeMobaPathTests(unittest.TestCase):
             with patch.dict(os.environ, {'LOCALAPPDATA':str(root/'local')}):
                 self.assertEqual(integration.shared_files(ini), [('SharedSessions0',root/'local/sessions.mxtsessions'),('SharedSessions1',root/'relative.mxtsessions')])
 
+    def test_remote_backend_cannot_be_mistaken_for_a_local_filename(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ini=Path(tmp)/'Moba.ini'
+            ini.write_bytes(b'[SharedSessions0]\nFolderName=Shared\nBackendProto=3\nFilePath=server\n')
+            with self.assertRaisesRegex(ValueError, '외부'):
+                integration.shared_files(ini)
+            with self.assertRaisesRegex(ValueError, '외부'):
+                moba_import.read_snapshot(ini)
+
     def test_import_reads_a_native_local_appdata_shared_reference(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

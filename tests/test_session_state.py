@@ -90,7 +90,7 @@ class SessionStateTests(unittest.TestCase):
     def test_open_uses_verified_native_tree_and_requires_visible_record(self):
         with tempfile.TemporaryDirectory() as tmp:
             ini = Path(tmp)/'Moba.ini'
-            a = row(name='server & literal', folder=r'Clients\Project')
+            a = row(name='server / literal & name', folder=r'Clients\Project')
             ini.write_bytes(core.export_bytes([a]))
             target = moba.Target('MobaXterm.exe', str(ini), str(ini))
             with patch.object(moba, 'matching_pids', return_value=[1]), patch.object(moba, 'wait_for_window', return_value=None), patch.object(moba.subprocess, 'Popen') as popen, patch.object(moba.moba_ui, 'open_bookmark') as opened:
