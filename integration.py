@@ -570,7 +570,10 @@ def register(target, rows, root, progress=lambda message: None, *, timeout=25, m
         original = source.read_bytes()
         _, requested_additions = merger(original, rows)
         pids = matching_pids(target)
-        if not requested_additions and pids and active_view_contains(target, rows, managed):
+        # Explicit pause/resume also refreshes Moba's in-memory session cache.
+        # A shared file can be current while the running UI still holds an old
+        # host for the same name; never open that stale record on activation.
+        if not pause and not resume and not requested_additions and pids and active_view_contains(target, rows, managed):
             return {"added": 0, "requested": len(rows), "target": target.to_dict(), "backup": None,
                     "source_sha256": digest(original), "active_view_verified": True}
         pending = Path(target.pending) if target.pending else None

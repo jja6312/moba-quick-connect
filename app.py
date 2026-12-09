@@ -1861,7 +1861,7 @@ class MainWindow(QMainWindow):
             title = '활성화 후 열기' if enable else '비활성화'
             message = (f'선택한 {len(selected)}개 연결을 MobaXterm에 복원하고 열까요?' if enable else
                        f'선택한 {len(selected)}개 연결을 MobaXterm 저장 목록에서 제거할까요?\n연결 정보는 공유 파일에 보관됩니다.')
-            message += '\n\n목록 갱신이 필요하면 MobaXterm이 종료 후 다시 열립니다. 작업 중인 연결을 먼저 마무리하세요.'
+            message += '\n\n목록을 갱신하기 위해 MobaXterm을 정상 종료한 뒤 다시 엽니다. 작업 중인 연결을 먼저 마무리하세요.'
             if not self.dry_run and QMessageBox.question(self, title, message,
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:

@@ -137,6 +137,23 @@ class SessionStateTests(unittest.TestCase):
                     moba.open_session(target, a)
                 popen.assert_not_called()
 
+    def test_resume_flushes_unsaved_native_changes_and_never_opens_a_stale_endpoint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);ini=root/'Moba.ini'
+            a, changed=row(),row(host='192.0.2.99')
+            ini.write_bytes(core.export_bytes([a]))
+            target=moba.Target('MobaXterm.exe',str(ini),str(ini))
+            running={'yes':True}
+            def pids(_):return [123] if running['yes'] else []
+            def close(_):
+                ini.write_bytes(core.export_bytes([changed]));running['yes']=False
+            def restart(_):running['yes']=True
+            with patch.object(moba,'matching_pids',side_effect=pids), patch.object(moba,'request_normal_close',side_effect=close) as closer, patch.object(moba,'restart',side_effect=restart):
+                with self.assertRaisesRegex(ValueError,'변경'):
+                    moba.register(target,[a],root/'app',managed=[a],resume=[a])
+                closer.assert_called_once()
+            self.assertEqual(ini.read_bytes(),core.export_bytes([changed]))
+
     def test_existing_native_options_are_not_replaced_by_old_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -149,6 +166,6 @@ class SessionStateTests(unittest.TestCase):
             archive.mkdir(parents=True)
             (archive/state.snapshot_name(target, a)).write_bytes(next(iter(moba.bookmark_records(core.export_bytes([a])).values())))
             with patch.object(moba, 'matching_pids', return_value=[123]), patch.object(moba, 'restart') as restart:
-                moba.register(target, [a], root/'app', managed=[], resume=[a])
+                moba.register(target, [a], root/'app', managed=[])
                 restart.assert_not_called()
             self.assertEqual(ini.read_bytes(), original)
