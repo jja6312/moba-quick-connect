@@ -9,6 +9,7 @@ from PySide6.QtCore import QTimer
 import app as ui
 import core
 import session_state
+import integration
 
 
 def main():
@@ -36,15 +37,20 @@ def main():
         window.theme_picker.setCurrentIndex(window.theme_picker.findData('light'))
         application.processEvents()
         window.grab().save(str(args.output/'03-light-paused.png'))
-        def capture_warning():
+        def capture_warning(filename='04-key-path-warning.png'):
             dialog = application.activeModalWidget()
             if isinstance(dialog, QMessageBox):
-                dialog.grab().save(str(args.output/'04-key-path-warning.png'))
+                dialog.grab().save(str(args.output/filename))
                 dialog.reject()
         QTimer.singleShot(100, capture_warning)
         window.review_key_paths([{**rows[0], 'key_path': r'C:\Example\missing-target.pem',
                                   'bastion_host': '192.0.2.99', 'bastion_user': 'opc', 'bastion_port': '22',
                                   'bastion_key_path': r'C:\Example\missing-jump.pem'}])
+        old={**rows[0], 'user':'native-edited'}
+        record=next(iter(integration.bookmark_records(core.export_bytes([old])).values()))
+        conflict=integration.BookmarkConflict(rows[0],rows[0],record)
+        QTimer.singleShot(100,lambda: capture_warning('05-moba-conflict-review.png'))
+        window.review_moba_conflict(conflict)
         window.shared_timer.stop();window.quitting = True;window.close()
 
 

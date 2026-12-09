@@ -311,7 +311,7 @@ class InterfaceTests(unittest.TestCase):
         self.window.dry_run = False
         self.window.grid.item(0, 1).setText("192.0.2.50")
         target = ui.integration.Target("MobaXterm.exe", "profile.ini", "sessions.mxtsessions")
-        with patch.object(ui.integration, "find_target", return_value=target), patch.object(ui.integration, "register", return_value={"target": target.to_dict()}):
+        with patch.object(ui.integration, "find_target", return_value=target), patch.object(ui.integration, 'preview_registration'), patch.object(ui.integration, "register", return_value={"target": target.to_dict()}):
             self.window.register_bulk()
             for _ in range(100):
                 time.sleep(0.01)
@@ -329,7 +329,7 @@ class InterfaceTests(unittest.TestCase):
         self.window.dry_run = False
         self.window.grid.item(0, 1).setText("192.0.2.51")
         target = ui.integration.Target("MobaXterm.exe", "profile.ini", "sessions.mxtsessions")
-        with patch.object(ui.integration, "find_target", return_value=target), patch.object(ui.integration, "register", side_effect=ValueError("종료 취소")):
+        with patch.object(ui.integration, "find_target", return_value=target), patch.object(ui.integration, 'preview_registration'), patch.object(ui.integration, "register", side_effect=ValueError("종료 취소")):
             self.window.register_bulk()
             for _ in range(100):
                 time.sleep(0.01)
