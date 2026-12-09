@@ -95,6 +95,27 @@ class SessionStateTests(unittest.TestCase):
                     moba.open_session(target, a)
                 popen.assert_not_called()
 
+    def test_new_instance_without_window_gets_one_close_after_window_appears(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ini = root/'Moba.ini'
+            ini.write_bytes(b'[Misc]\nKeep=1\n')
+            target = moba.Target('MobaXterm.exe', str(ini), str(ini))
+            running = {'yes': True, 'requests': 0}
+            def pids(_): return [123] if running['yes'] else []
+            def close(_):
+                running['requests'] += 1
+                if running['requests'] == 1:
+                    return 0  # No window yet; no WM_CLOSE was posted.
+                running['yes'] = False
+                return 1
+            def restart(_): running['yes'] = True
+            with patch.object(moba, 'matching_pids', side_effect=pids), patch.object(moba, 'request_normal_close', side_effect=close), patch.object(moba, 'restart', side_effect=restart):
+                receipt = moba.register(target, [row()], root/'app')
+            self.assertEqual(running['requests'], 2)
+            self.assertTrue(receipt['active_view_verified'])
+            self.assertIn(b'Keep=1', ini.read_bytes())
+
     def test_ambiguous_bookmark_across_native_views_is_never_opened(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
