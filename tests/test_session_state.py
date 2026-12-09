@@ -80,16 +80,17 @@ class SessionStateTests(unittest.TestCase):
                 close.assert_not_called()
             self.assertEqual(ini.read_bytes(), before)
 
-    def test_open_uses_exact_profile_nested_name_literal_and_requires_visible_record(self):
+    def test_open_uses_verified_native_tree_and_requires_visible_record(self):
         with tempfile.TemporaryDirectory() as tmp:
             ini = Path(tmp)/'Moba.ini'
             a = row(name='server & literal', folder=r'Clients\Project')
             ini.write_bytes(core.export_bytes([a]))
             target = moba.Target('MobaXterm.exe', str(ini), str(ini))
-            with patch.object(moba, 'matching_pids', return_value=[1]), patch.object(moba, 'wait_for_window', return_value=None), patch.object(moba.subprocess, 'Popen') as popen:
+            with patch.object(moba, 'matching_pids', return_value=[1]), patch.object(moba, 'wait_for_window', return_value=None), patch.object(moba.subprocess, 'Popen') as popen, patch.object(moba.moba_ui, 'open_bookmark') as opened:
                 moba.open_session(target, a)
-                self.assertEqual(popen.call_args.args[0], [target.exe, '-i', target.ini, '-bookmark', r'Clients\Project\server & literal'])
-                self.assertFalse(popen.call_args.kwargs['shell'])
+                popen.assert_not_called()
+                self.assertEqual(opened.call_args.args, (None, a))
+                self.assertTrue(opened.call_args.kwargs['verify']())
             with patch.object(moba, 'matching_pids', return_value=[]), patch.object(moba.subprocess, 'Popen') as popen:
                 with self.assertRaises(ValueError):
                     moba.open_session(target, a)

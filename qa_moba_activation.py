@@ -75,7 +75,7 @@ def run_case(exe, root, kind, shared, *, folder=r'Clients\Nested', bookmark_over
         worker.start()
         request = (integration.open_session(target, row) if bookmark_override is None else
                    subprocess.Popen([str(exe), '-i', target.ini, '-bookmark', bookmark_override], cwd=str(exe.parent)))
-        owned.add(request.pid)
+        if hasattr(request, 'pid'): owned.add(request.pid)
         worker.join(14)
         result['pass'] = bookmark_override is None and result['paused'] and result['restored'] and result['received'] and result.get('handshake') == kind
     except Exception as exc:

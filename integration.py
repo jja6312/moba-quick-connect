@@ -23,6 +23,7 @@ import uuid
 import psutil
 import core
 import session_state
+import moba_ui
 
 
 def digest(raw):
@@ -527,10 +528,14 @@ def open_session(target, row):
                   for path in dict.fromkeys(views) if path.is_file())
     if matches != 1:
         raise ValueError('같은 폴더와 이름의 세션이 여러 목록에 있습니다. MobaXterm에서 이름을 구분한 뒤 다시 열어주세요.')
-    bookmark = '\\'.join(part for part in (row['folder'], row['name']) if part)
-    # No shell expansion, launcher replacement, scratch profile or credentials.
-    return subprocess.Popen([target.exe, '-i', target.ini, '-bookmark', bookmark],
-                            shell=False, cwd=str(Path(target.exe).parent))
+    roots = ['User sessions', 'Sessions']
+    raw = Path(target.ini).read_bytes()
+    for section, _, _ in sections(raw):
+        if re.fullmatch(r'SharedSessions\d+', section, re.I):
+            roots.append(section_values(raw, section).get('SessionName', ''))
+    return moba_ui.open_bookmark(hwnd, row, roots=roots,
+                                 verify=lambda: active_view_contains(target, [row]))
+
 
 
 def register(target, rows, root, progress=lambda message: None, *, timeout=25, managed=None, pause=None, resume=None):
