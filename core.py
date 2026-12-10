@@ -16,8 +16,10 @@ import time
 import uuid
 
 from vendor import mobaxterm_sessions as codec
+import nextcloud_paths
 
-VERSION = "1.10.0"
+VERSION = "1.11.0"
+key_paths = nextcloud_paths.Resolver()
 FIELDS = ("host", "protocol", "name", "user", "port", "key_path", "folder",
           "bastion_host", "bastion_user", "bastion_port", "bastion_key_path")
 HEADERS = ("접속 IP", "방식", "연결 이름", "사용자", "포트", "SSH 키 경로", "저장 폴더",
@@ -37,11 +39,25 @@ def default_state():
 
 
 def key_identity(path):
-    expanded = key_path_value(path)
+    expanded = expand_key_path(path)
+    relative = key_paths.reference(expanded)
+    if relative:
+        return 'nextcloud:/eagersync/' + '/'.join(relative).casefold()
+    return path_identity(expanded)
+
+
+def path_identity(path):
+    expanded = expand_key_path(path)
     return ntpath.normcase(ntpath.normpath(os.path.abspath(expanded)))
 
 
-def key_path_value(value):
+def migrate_key_identity(value):
+    # Non-EagerSync entries are already normalized stored IDs, not input paths.
+    relative = key_paths.reference(expand_key_path(value))
+    return 'nextcloud:/eagersync/' + '/'.join(relative).casefold() if relative else value
+
+
+def expand_key_path(value):
     value = str(value or '').strip()
     if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
         value = value[1:-1].strip()
@@ -51,11 +67,32 @@ def key_path_value(value):
     return os.path.expanduser(ntpath.expandvars(os.path.expandvars(value)))
 
 
+def key_path_value(value):
+    return key_paths.resolve(expand_key_path(value))
+
+
+def configure_key_paths(state, shared=None):
+    global key_paths
+    manual = state.get('eagersync_root', '')
+    former = state.get('eagersync_former_roots', [])
+    key_paths = nextcloud_paths.Resolver(manual=manual if isinstance(manual, str) else '',
+        former_roots=former if isinstance(former, list) else [],
+        shared=shared, executable=state.get('moba_exe', ''))
+
+
+def key_path_tooltip(value):
+    path = key_path_value(value)
+    return key_paths.describe(expand_key_path(value)) or path
+
+
 def key_path_issue(value):
     """Validate literal path metadata without opening or reading the key."""
     path = key_path_value(value)
     if not path:
         return ''
+    _, issue = key_paths.lookup(expand_key_path(value))
+    if issue:
+        return issue + '\n' + key_path_tooltip(value)
     try:
         safe_text(path, '키 파일 경로')
         if Path(path).is_file():

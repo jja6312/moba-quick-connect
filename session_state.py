@@ -11,12 +11,12 @@ def identity(row):
 
 
 def disabled(store, document):
-    return {tuple(pair) for pair in store.state.get('moba_disabled', {}).get(core.key_identity(document), [])}
+    return {tuple(pair) for pair in store.state.get('moba_disabled', {}).get(core.path_identity(document), [])}
 
 
 def save_disabled(store, document, values):
     before = copy.deepcopy(store.state.get('moba_disabled', {}))
-    store.state.setdefault('moba_disabled', {})[core.key_identity(document)] = sorted(values)
+    store.state.setdefault('moba_disabled', {})[core.path_identity(document)] = sorted(values)
     try:
         store.save()
     except Exception:
@@ -45,5 +45,5 @@ def plan(applied, selected, excluded, *, enable):
 
 def snapshot_name(target, row):
     import hashlib
-    value = [core.key_identity(target.ini), core.key_identity(target.session_file), *identity(row)]
+    value = [core.path_identity(target.ini), core.path_identity(target.session_file), *identity(row)]
     return hashlib.sha256(json.dumps(value, ensure_ascii=False).encode()).hexdigest() + '.record'

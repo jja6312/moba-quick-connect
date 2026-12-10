@@ -355,10 +355,10 @@ def find_import_ini(exe='', remembered=None, preferred_pid=None):
         if chosen:
             return Path(chosen[0][2])
     if exe:
-        selected = [c for c in candidates if core.key_identity(c[1]) == core.key_identity(exe)]
+        selected = [c for c in candidates if core.path_identity(c[1]) == core.path_identity(exe)]
         if selected:
             candidates = selected
-    contexts = {core.key_identity(c[2]): c[2] for c in candidates}
+    contexts = {core.path_identity(c[2]): c[2] for c in candidates}
     if len(contexts) == 1:
         return Path(next(iter(contexts.values())))
     if len(contexts) > 1:
