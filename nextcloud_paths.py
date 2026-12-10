@@ -33,6 +33,13 @@ def is_file(value):
         return False
 
 
+def is_dir(value):
+    try:
+        return Path(value).is_dir()
+    except (OSError, ValueError):
+        return False
+
+
 @dataclass(frozen=True)
 class SyncFolder:
     local: Path
@@ -95,10 +102,10 @@ class Resolver:
                 continue
             path = Path(value)
             for parent in path.parents:
-                if parent.name.casefold() == 'eagersync':
+                if parent.name.casefold() == 'eagersync' and is_dir(parent):
                     self.hints.append(parent)
                     break
-                if parent.name.casefold() == 'nextcloud' and (parent/'EagerSync').is_dir():
+                if parent.name.casefold() == 'nextcloud' and is_dir(parent/'EagerSync'):
                     self.hints.append(parent/'EagerSync')
                     break
             if self.hints:
