@@ -31,6 +31,14 @@ class EagerSyncIdempotenceTests(unittest.TestCase):
         resolver=cloud.Resolver(folders=[cloud.SyncFolder(Path(root),('EagerSync',))])
         self.assertEqual(resolver.reference(root+r'\1keys\team\example.pem'),('1keys','team','example.pem'))
 
+    def test_sync_root_directory_is_reported_as_missing_key_without_identity_crash(self):
+        resolver=cloud.Resolver(folders=[cloud.SyncFolder(self.root.parent,())])
+        with patch.object(core,'key_paths',resolver):
+            self.assertTrue(core.key_path_issue(str(self.root)))
+            self.assertEqual(core.key_identity(self.root),core.path_identity(self.root))
+            with self.assertRaises(ValueError):
+                core.normalize({**core.new_row(core.DEFAULTS),'host':'192.0.2.10','key_path':str(self.root)},check_keys=True)
+
     def test_longest_former_root_is_used(self):
         resolver=cloud.Resolver(manual=r'D:\Current',former_roots=[r'C:\NextCloud\EagerSync',r'C:\NextCloud\EagerSync\EagerSync'],folders=[])
         self.assertEqual(resolver.reference(r'C:\NextCloud\EagerSync\EagerSync\1keys\team\example.pem'),('1keys','team','example.pem'))

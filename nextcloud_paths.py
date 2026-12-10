@@ -226,7 +226,7 @@ class Resolver:
 
     def identity_reference(self, value):
         reference = self.reference(value)
-        if reference is None:
+        if not reference:
             return None
         if reference[0].casefold() != 'eagersync':
             return reference
