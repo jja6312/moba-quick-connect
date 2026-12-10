@@ -74,6 +74,15 @@ class NextcloudPathTests(unittest.TestCase):
         resolver=cloud.Resolver(executable=self.sync/'convinient/MobaXterm/MobaXterm.exe',folders=[])
         self.assertEqual(resolver.resolve(self.old),str(self.key))
 
+    def test_absent_old_pc_locations_do_not_override_this_pc_client_mapping(self):
+        old_root=self.root/'not-on-this-pc'/'NextCloud'/'EagerSync'
+        folders=[cloud.SyncFolder(self.sync,('EagerSync',),'current-account')]
+        for hints in ({'executable':old_root/'MobaXterm.exe'}, {'shared':old_root/'Connections.zip'}):
+            with self.subTest(hints=hints):
+                resolver=cloud.Resolver(folders=folders,**hints)
+                self.assertEqual(resolver.resolve(self.old),str(self.key))
+                self.assertEqual(resolver.root_label(),str(self.sync))
+
     def test_missing_root_has_actionable_message_and_does_not_guess_drive(self):
         resolver=cloud.Resolver(folders=[])
         path,issue=resolver.lookup(self.old)

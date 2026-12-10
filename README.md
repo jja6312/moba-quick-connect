@@ -60,7 +60,7 @@ Moba 원본 파일은 읽기만 하며 실행 중인 Moba를 종료하거나 자
 등록은 기존 MobaXterm 세션에 반영하며 자동 접속하지 않습니다. 필요하면 같은 설정으로 정상 재시작합니다.
 MobaXterm은 별도로 설치해야 하며 이 프로그램에 포함되지 않습니다.
 
-## PC마다 다른 Nextcloud 키 경로 (1.11.0)
+## PC마다 다른 Nextcloud 키 경로 (1.11.1)
 
 예전 PC의 `C:\NextCloud\EagerSync\1keys\team\server.pem`이 현재 PC에서는 `D:\Sync\EagerSync\1keys\team\server.pem`이어도, **EagerSync 아래의 같은 상대 위치**를 사용해 현재 PC의 실제 파일로 연결합니다. `_CurrentDrive_:\NextCloud\EagerSync\...` 표기도 처리합니다. 파일명만 같은 키를 검색하거나 폴더가 다른 키로 대체하지 않습니다.
 
