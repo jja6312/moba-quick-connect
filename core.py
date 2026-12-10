@@ -17,7 +17,7 @@ import uuid
 
 from vendor import mobaxterm_sessions as codec
 
-VERSION = "1.9.1"
+VERSION = "1.10.0"
 FIELDS = ("host", "protocol", "name", "user", "port", "key_path", "folder",
           "bastion_host", "bastion_user", "bastion_port", "bastion_key_path")
 HEADERS = ("접속 IP", "방식", "연결 이름", "사용자", "포트", "SSH 키 경로", "저장 폴더",
@@ -32,7 +32,7 @@ DEFAULTS = {
 
 def default_state():
     return {"version": 1, "moba_exe": "", "active_profile": "기본 설정",
-            "profiles": {"기본 설정": copy.deepcopy(DEFAULTS)}, "connections": [], "favorite_keys": [],
+            "profiles": {"기본 설정": copy.deepcopy(DEFAULTS)}, "connections": [],
             "theme": "purple", "custom_accent": "#a475fb"}
 
 
@@ -49,6 +49,20 @@ def key_path_value(value):
         if os.environ.get(variable):
             value = re.sub(re.escape(marker), lambda _: os.environ[variable], value, flags=re.I)
     return os.path.expanduser(ntpath.expandvars(os.path.expandvars(value)))
+
+
+def key_path_issue(value):
+    """Validate literal path metadata without opening or reading the key."""
+    path = key_path_value(value)
+    if not path:
+        return ''
+    try:
+        safe_text(path, '키 파일 경로')
+        if Path(path).is_file():
+            return ''
+    except (ValueError, OSError):
+        pass
+    return '키 파일 경로를 확인하세요. 파일을 찾을 수 없거나 접근할 수 없습니다.\n' + path
 
 
 def missing_key_files(rows):
@@ -239,35 +253,14 @@ class Store:
                         profile[kind] = {**DEFAULTS[kind], **profile.get(kind, {})}
                 if self.state["active_profile"] not in self.state["profiles"]:
                     self.state["active_profile"] = next(iter(self.state["profiles"]))
-                favorites = self.state["favorite_keys"]
-                if not isinstance(favorites, list) or any(
-                    not isinstance(item, dict) or not isinstance(item.get("name"), str) or
-                    not isinstance(item.get("path"), str) or not item["name"].strip() or
-                    not item["path"].strip() for item in favorites
-                ):
-                    raise ValueError("invalid favorite key data")
+                # Retire old aliases without touching connection paths or files.
+                self.state.pop('favorite_keys', None)
             except (ValueError, KeyError, TypeError):
                 raise ValueError("기본값 파일을 읽을 수 없습니다. 기존 파일은 보존했습니다.") from None
 
     @property
     def profile(self):
         return self.state["profiles"][self.state["active_profile"]]
-
-    def favorite_key(self, path):
-        identity = key_identity(path)
-        return next((item for item in self.state["favorite_keys"] if key_identity(item["path"]) == identity), None)
-
-    def key_label(self, path):
-        favorite = self.favorite_key(path) if path else None
-        return favorite["name"] if favorite else str(path)
-
-    def resolve_key_input(self, value):
-        value = key_path_value(value)
-        matches = {item['path'] for item in self.state['favorite_keys'] if item['name'] == value}
-        # An explicit path wins. Duplicate aliases must be selected in the list.
-        if len(matches) == 1 and not any(c in value for c in ('/', '\\', ':')):
-            return key_path_value(next(iter(matches)))
-        return value
 
     def set_theme(self, theme, accent=None):
         if theme not in ("purple", "blue", "teal", "amber", "rose", "slate", "light", "custom"):
@@ -281,43 +274,6 @@ class Store:
             self.save()
         except Exception:
             self.state["theme"], self.state["custom_accent"] = previous
-            raise
-
-    def add_favorite_key(self, path, name=None):
-        path = safe_text(key_path_value(path), "SSH 키 경로")
-        if not path:
-            raise ValueError("키 파일을 선택하세요.")
-        path = os.path.normpath(os.path.abspath(os.path.expandvars(os.path.expanduser(path))))
-        if not Path(path).is_file():
-            raise ValueError("키 파일을 찾을 수 없습니다. 경로를 확인하세요.")
-        if self.favorite_key(path):
-            return False
-        name = self.favorite_key_name(name if name is not None else ntpath.basename(path))
-        self._save_favorites([*self.state["favorite_keys"], {"name": name, "path": path}])
-        return True
-
-    @staticmethod
-    def favorite_key_name(name):
-        name = str(name).strip()
-        if not name or len(name) > 120 or any(ord(c) < 32 for c in name):
-            raise ValueError("키 이름은 1~120자로 입력하세요.")
-        return name
-
-    def rename_favorite_key(self, path, name):
-        name = self.favorite_key_name(name)
-        self._save_favorites([{**item, "name": name} if key_identity(item["path"]) == key_identity(path) else item
-                              for item in self.state["favorite_keys"]])
-
-    def remove_favorite_key(self, path):
-        self._save_favorites([item for item in self.state["favorite_keys"] if key_identity(item["path"]) != key_identity(path)])
-
-    def _save_favorites(self, favorites):
-        previous = self.state["favorite_keys"]
-        self.state["favorite_keys"] = favorites
-        try:
-            self.save()
-        except Exception:
-            self.state["favorite_keys"] = previous
             raise
 
     def save(self):

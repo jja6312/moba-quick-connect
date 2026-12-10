@@ -110,7 +110,7 @@ class CompactRowsTests(unittest.TestCase):
             self.window.export_current_package()
         self.assertEqual(len(portable.read_bundle(exported).keys),1)
 
-    def test_import_cancel_leaves_draft_and_favorites_unchanged(self):
+    def test_import_cancel_leaves_draft_and_settings_unchanged(self):
         archive=self.root/'transfer.zip'
         portable.export_bundle(archive,[{**core.new_row(self.store.profile),'host':'192.0.2.1'}])
         before=self.window.grid.rows()
@@ -118,7 +118,7 @@ class CompactRowsTests(unittest.TestCase):
              patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.No):
             self.window.import_package()
         self.assertEqual(self.window.grid.rows(),before)
-        self.assertEqual(self.store.state['favorite_keys'],[])
+        self.assertNotIn('favorite_keys',self.store.state)
         self.assertFalse((self.store.root/'imports').exists())
 
 

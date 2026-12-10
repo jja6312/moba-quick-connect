@@ -1,4 +1,5 @@
-"""Quoted/aliased paths and explicitly reviewed missing-key metadata."""
+"""Literal path metadata, retired settings and reviewed missing keys."""
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -30,15 +31,38 @@ class KeyPathReviewTests(unittest.TestCase):
             for value in ('"' + str(self.key) + '"', "'" + str(self.key) + "'", '%QC_TEST_KEYS%/' + self.key.name):
                 self.assertEqual(Path(core.normalize(row(key_path=value), check_keys=True)['key_path']), self.key)
 
-    def test_unique_alias_resolves_but_typed_path_and_ambiguous_alias_do_not_guess(self):
+    def test_retired_alias_metadata_is_ignored_without_changing_paths_or_files(self):
         store = core.Store(self.root/'pc')
-        store.add_favorite_key(self.key, '운영 키')
-        self.assertEqual(store.resolve_key_input('운영 키'), str(self.key))
-        explicit = self.root/'different.pem'
-        self.assertEqual(store.resolve_key_input('"'+str(explicit)+'"'), str(explicit))
-        other = self.root/'other.pem'; other.touch()
-        store.add_favorite_key(other, '운영 키')
-        self.assertEqual(store.resolve_key_input('운영 키'), '운영 키')
+        state = core.default_state()
+        state['profiles']['기본 설정']['SSH']['key_path'] = str(self.key)
+        state['favorite_keys'] = [{'name':'Legacy alias', 'path':str(self.key)}]
+        store.path.write_text(json.dumps(state),encoding='utf-8')
+        before = store.path.read_bytes()
+        restored = core.Store(store.root)
+        self.assertNotIn('favorite_keys',restored.state)
+        self.assertEqual(restored.profile['SSH']['key_path'],str(self.key))
+        self.assertEqual(store.path.read_bytes(),before)
+        self.assertTrue(self.key.is_file())
+
+    def test_malformed_retired_favorites_do_not_discard_valid_profiles(self):
+        store = core.Store(self.root/'pc')
+        state = core.default_state()
+        state['profiles']['기본 설정']['SSH']['key_path'] = str(self.key)
+        state['favorite_keys'] = {'invalid': ['old settings']}
+        original = json.dumps(state).encode()
+        store.path.write_bytes(original)
+        restored = core.Store(store.root)
+        self.assertEqual(restored.profile['SSH']['key_path'], str(self.key))
+        restored.save()
+        self.assertEqual((store.root/'settings.previous.json').read_bytes(), original)
+        self.assertNotIn('favorite_keys', json.loads(store.path.read_bytes()))
+
+    def test_path_indicator_uses_metadata_and_accepts_empty_or_quoted_existing_file(self):
+        with patch.object(Path, 'open', side_effect=AssertionError('read key content')):
+            for value in ('', '   ', str(self.key), '"' + str(self.key) + '"'):
+                self.assertEqual(core.key_path_issue(value), '')
+            for value in (str(self.root), str(self.root/'missing.key'), 'Legacy alias', 'bad\x00key'):
+                self.assertTrue(core.key_path_issue(value))
 
     def test_main_and_hidden_bastion_report_actual_path_without_opening_keys(self):
         missing = self.root/'missing-gateway.pem'

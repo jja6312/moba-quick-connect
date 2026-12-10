@@ -27,7 +27,10 @@ import shared_file
 import moba_import
 import session_state
 from windows import ScopedHotkey, discover_moba, reveal_window
-from key_picker import KeyLibrary, KeyPicker, FavoriteKeysDialog
+from key_picker import KeyPicker
+
+KEY_ISSUE_ROLE = int(Qt.ItemDataRole.UserRole) + 42
+GATEWAY_KEY_ISSUE_ROLE = int(Qt.ItemDataRole.UserRole) + 43
 
 
 STYLE = """
@@ -157,7 +160,7 @@ def card():
 
 
 class ConnectionForm(QWidget):
-    def __init__(self, parent=None, *, address_widgets=None, key_library=None):
+    def __init__(self, parent=None, *, address_widgets=None):
         super().__init__(parent)
         self.kind = "SSH"
         self.fields = {}
@@ -190,7 +193,7 @@ class ConnectionForm(QWidget):
         key_layout.setContentsMargins(0, 0, 0, 0)
         key_layout.setSpacing(4)
         key_layout.addWidget(label("SSH 키", "muted"))
-        self.fields["key_path"] = KeyPicker(key_library, self)
+        self.fields["key_path"] = KeyPicker(self)
         self.fields["key_path"].setAccessibleName("SSH 키 경로")
         key_layout.addWidget(self.fields["key_path"])
         outer.addWidget(self.key_widget)
@@ -216,7 +219,7 @@ class ConnectionForm(QWidget):
             ("bastion_key_path", "Bastion 키", "키 파일 경로"))):
             r, c = divmod(index, 2)
             jump_grid.addWidget(label(title, "muted"), r * 2, c)
-            self.fields[key] = KeyPicker(key_library, self) if key == "bastion_key_path" else line(hint)
+            self.fields[key] = KeyPicker(self) if key == "bastion_key_path" else line(hint)
             self.fields[key].setAccessibleName(title)
             if key == "bastion_key_path":
                 jump_grid.addWidget(self.fields[key], r * 2 + 1, c)
@@ -254,7 +257,7 @@ class ConnectionForm(QWidget):
 class ProtocolDelegate(QStyledItemDelegate):
     def eventFilter(self, editor, event):
         if isinstance(editor, KeyPicker):
-            return False  # Composite editor owns its child focus/completion events.
+            return False  # Composite editor owns its child focus events.
         if event.type() == QEvent.Type.KeyPress and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not event.modifiers():
             table = self.parent()
             row, col = table.currentRow(), table.currentColumn()
@@ -266,7 +269,7 @@ class ProtocolDelegate(QStyledItemDelegate):
 
     def createEditor(self, parent, option, index):
         if index.column() == 5:
-            editor = KeyPicker(self.parent().key_library, parent, table_editor=True)
+            editor = KeyPicker(parent, table_editor=True)
             persistent = QPersistentModelIndex(index)
             editor.advance.connect(lambda: self.finish_key(editor, persistent, True))
             editor.finished.connect(lambda: self.finish_key(editor, persistent, False))
@@ -307,13 +310,28 @@ class ProtocolDelegate(QStyledItemDelegate):
         if index.column() == 5:
             selected = bool(option.state & QApplication.style().StateFlag.State_Selected) and (index.row() % 2 == self.parent().currentRow() % 2 or index.row() // 2 in self.parent().whole_rows)
             painter.save()
-            painter.fillRect(option.rect, themes.color(self, "#493367" if selected else "#2b233a" if index.row() % 2 else "#1d1b29"))
+            issue = index.data(KEY_ISSUE_ROLE)
+            gateway_issue = index.data(GATEWAY_KEY_ISSUE_ROLE) if not index.row() % 2 and index.row() // 2 not in self.parent().expanded_rows else ''
+            # Keep red readable when the selection accent is bright (e.g. amber).
+            error_selected = selected and bool(issue or gateway_issue)
+            painter.fillRect(option.rect, themes.color(self, "#171621" if error_selected else "#493367" if selected else "#2b233a" if index.row() % 2 else "#1d1b29"))
+            if error_selected:
+                painter.setPen(themes.color(self, '#b68aff'))
+                painter.drawRect(option.rect.adjusted(0, 0, -1, -1))
             painter.setFont(option.font)
-            painter.setPen(themes.color(self, "#cfb9ec" if index.data() else "#8f7da9"))
-            text = self.key_label(index.data()) or ("Bastion 키" if index.row() % 2 else "키 선택")
+            painter.setPen(themes.color(self, '#ff6b6b' if issue else "#cfb9ec" if index.data() else "#8f7da9"))
+            text = str(index.data() or '') or ("Bastion 키" if index.row() % 2 else "키 선택")
             rect = option.rect.adjusted(5, 0, -26, 0)
+            if gateway_issue:
+                badge = 'Bastion 오류'
+                width = option.fontMetrics.horizontalAdvance(badge) + 8
+                badge_rect = QRect(rect.right() - width, rect.top(), width, rect.height())
+                rect.setRight(badge_rect.left() - 4)
             painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                              option.fontMetrics.elidedText(text, Qt.TextElideMode.ElideMiddle, max(0, rect.width())))
+            if gateway_issue:
+                painter.setPen(themes.color(self, '#ff6b6b'))
+                painter.drawText(badge_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, badge)
             self.parent().style().standardIcon(QStyle.StandardPixmap.SP_DirOpenIcon).paint(
                 painter, QRect(option.rect.right() - 21, option.rect.center().y() - 8, 16, 16))
             painter.restore()
@@ -333,10 +351,6 @@ class ProtocolDelegate(QStyledItemDelegate):
         if self.parent().currentRow() % 2 == 1:
             option.state &= ~QApplication.style().StateFlag.State_Selected
         super().paint(painter, option, index)
-
-    def key_label(self, path):
-        library = self.parent().key_library
-        return library.store.key_label(path) if library else str(path or '')
 
     def editorEvent(self, event, model, option, index):
         if not index.row() % 2 and index.column() == 0 and event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton and event.position().x() >= option.rect.right() - 25:
@@ -474,10 +488,10 @@ class ConnectionGrid(QTableWidget):
     JUMP_FIELDS = (None, "bastion_host", None, "bastion_user", "bastion_port", "bastion_key_path", None)
     FULL_FIELDS = (*MAIN_FIELDS, *core.FIELDS[7:])
 
-    def __init__(self, profile, protocol=lambda: "SSH", parent=None, *, key_library=None):
+    def __init__(self, profile, protocol=lambda: "SSH", parent=None):
         super().__init__(0, len(self.MAIN_FIELDS), parent)
         self.profile = profile
-        self.key_library = key_library
+        self.key_issue_cache = {}
         self.protocol = protocol
         self.history = []
         self.is_paused = lambda row: False
@@ -517,8 +531,6 @@ class ConnectionGrid(QTableWidget):
         self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.itemChanged.connect(self.on_item_changed)
         self.cellPressed.connect(self.leave_row_mode)
-        if self.key_library:
-            self.key_library.changed.connect(self.refresh_key_labels)
         self.append_rows(8, record=False)
         self.previous = self.rows()
         for keys, handler in (("Ctrl+V", self.paste), ("Ctrl+C", self.copy), ("Ctrl+D", self.fill_down),
@@ -538,14 +550,37 @@ class ConnectionGrid(QTableWidget):
         self.row_mode = False
         self.row_anchor = self.row_cursor = None
 
-    def refresh_key_labels(self):
+    def refresh_key_states(self, *, force=False):
+        if self.mutating:
+            return
+        if force:
+            self.key_issue_cache.clear()
         previous = self.mutating
         self.mutating = True
         try:
+            used = set()
             for row in range(self.rowCount()):
                 item = self.item(row, 5)
                 if item:
-                    item.setData(Qt.ItemDataRole.AccessibleTextRole, self.key_library.store.key_label(item.text()))
+                    path = item.text()
+                    used.add(path)
+                    if path not in self.key_issue_cache:
+                        self.key_issue_cache[path] = core.key_path_issue(path)
+                    issue = self.key_issue_cache[path]
+                    item.setData(KEY_ISSUE_ROLE, issue)
+                    item.setData(GATEWAY_KEY_ISSUE_ROLE, '')
+                    item.setToolTip(issue or path)
+                    item.setData(Qt.ItemDataRole.AccessibleTextRole, path)
+                    item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, issue)
+                    item.setForeground(themes.color(self, '#ff6b6b' if issue else '#cfb9ec'))
+            for index, row in enumerate(self.rows()):
+                main, gateway = self.item(index * 2, 5), self.item(index * 2 + 1, 5)
+                issue = gateway.data(KEY_ISSUE_ROLE) if row.get('bastion_host', '').strip() else ''
+                if issue:
+                    main.setData(GATEWAY_KEY_ISSUE_ROLE, issue)
+                    main.setToolTip(main.toolTip() + '\n\nBastion 키 경로 확인 필요\n' + issue)
+                    main.setData(Qt.ItemDataRole.AccessibleDescriptionRole, str(main.data(KEY_ISSUE_ROLE) or '') + '\nBastion 키 경로 확인 필요\n' + issue)
+            self.key_issue_cache = {path: self.key_issue_cache[path] for path in used}
             self.viewport().update()
         finally:
             self.mutating = previous
@@ -638,9 +673,6 @@ class ConnectionGrid(QTableWidget):
                     if field in ("name", "host", "bastion_host"):
                         value = value.strip()
                     item = QTableWidgetItem(value if field else ("Bastion" if c == 0 else ""))
-                    if field in ('key_path', 'bastion_key_path'):
-                        item.setToolTip(value)
-                        item.setData(Qt.ItemDataRole.AccessibleTextRole, self.key_library.store.key_label(value) if self.key_library else value)
                     if layer:
                         item.setBackground(themes.color(self, "#2b233a"))
                         item.setForeground(themes.color(self, "#cfb9ec") if field else themes.color(self, "#9780b6"))
@@ -673,6 +705,7 @@ class ConnectionGrid(QTableWidget):
         finally:
             self.mutating = previous
         self.verticalHeader().refresh_toggles()
+        self.refresh_key_states()
 
     def append_rows(self, count=1, *, record=True):
         if self.logical_count() + count > 2000:
@@ -686,11 +719,6 @@ class ConnectionGrid(QTableWidget):
         if self.mutating:
             return
         self.remember()
-        if self.field_at(item.row(), item.column()) in ('key_path', 'bastion_key_path'):
-            self.mutating = True
-            item.setToolTip(item.text())
-            item.setData(Qt.ItemDataRole.AccessibleTextRole, self.key_library.store.key_label(item.text()) if self.key_library else item.text())
-            self.mutating = False
         if self.field_at(item.row(), item.column()) in ("name", "host", "bastion_host"):
             self.mutating = True
             item.setText(item.text().strip())
@@ -1236,7 +1264,6 @@ class MainWindow(QMainWindow):
     def __init__(self, store, *, dry_run=False, no_tray=False):
         super().__init__()
         self.store, self.dry_run, self.no_tray = store, dry_run, no_tray
-        self.key_library = KeyLibrary(store, self)
         self.quitting = False
         self.hotkey = None
         self.registration_thread = None
@@ -1296,7 +1323,6 @@ class MainWindow(QMainWindow):
         menu.addAction("MobaXterm 세션 파일만 내보내기", self.export_bulk)
         files.setMenu(menu)
         header.addWidget(files)
-        header.addWidget(button("즐겨찾는 키", self.manage_keys, "quiet"))
         header.addWidget(button("기본값 설정", lambda: self.select_page(1), "quiet"))
         header.addWidget(button("숨기기", self.hide, "quiet"))
         body.addLayout(header)
@@ -1322,6 +1348,10 @@ class MainWindow(QMainWindow):
         self.shared_timer.setInterval(2500)
         self.shared_timer.timeout.connect(self.poll_shared)
         self.shared_timer.start()
+        self.key_status_timer = QTimer(self)
+        self.key_status_timer.setInterval(2500)
+        self.key_status_timer.timeout.connect(self.refresh_key_status)
+        self.key_status_timer.start()
         QShortcut(QKeySequence('Ctrl+S'), self).activated.connect(lambda: self.save_shared(manual=True))
         if not self.store.state["moba_exe"]:
             self.store.state["moba_exe"] = discover_moba()
@@ -1383,7 +1413,7 @@ class MainWindow(QMainWindow):
         self.bastion_rows.toggled.connect(lambda checked: self.grid.set_bastion(checked))
         controls.addWidget(self.bastion_rows)
         outer.addLayout(controls)
-        self.grid = ConnectionGrid(lambda: self.store.profile, lambda: self.bulk_protocol.currentText(), key_library=self.key_library)
+        self.grid = ConnectionGrid(lambda: self.store.profile, lambda: self.bulk_protocol.currentText())
         self.grid.is_paused = self.row_paused
         self.grid.can_toggle = lambda: bool(self.workspace and self.workspace.path) and self.registration_thread is None
         self.grid.activationRequested.connect(lambda index, enabled: self.change_sessions(enable=enabled, indices=[index]))
@@ -1479,7 +1509,7 @@ class MainWindow(QMainWindow):
         self.shared_keys.setChecked(candidate.include_keys)
         self.grid.history.clear()
         self.grid.set_rows(rows or [core.new_row(self.store.profile)])
-        self.key_library.changed.emit()
+        self.grid.refresh_key_states(force=True)
         self.shared_error = ''
         self.refresh_shared_status('연결됨')
         self.select_page(0)
@@ -1594,7 +1624,7 @@ class MainWindow(QMainWindow):
             templates = [r for r in snapshot if not r.get('host') and not r.get('name')]
             if rows != shared_file.clean(snapshot):
                 self.grid.set_rows(rows + templates or [core.new_row(self.store.profile)])
-                self.key_library.changed.emit()
+                self.grid.refresh_key_states(force=True)
             self.shared_error = ''
             self.saved_key_approvals = approved
             self.refresh_shared_status('저장됨')
@@ -1622,7 +1652,7 @@ class MainWindow(QMainWindow):
             return
         path, _ = QFileDialog.getSaveFileName(self, "연결 내보내기 — 키 파일 포함", "연결.mobaquick.zip", "연결 묶음 (*.mobaquick.zip *.zip)")
         if path:
-            result = portable.export_bundle(path, rows, self.store.state["favorite_keys"], overwrite=True, allow_missing_keys=approved)
+            result = portable.export_bundle(path, rows, overwrite=True, allow_missing_keys=approved)
             self.set_status(f"연결 {result['connections']}개와 키 {result['keys']}개를 내보냈습니다.")
 
     def import_package(self):
@@ -1646,7 +1676,7 @@ class MainWindow(QMainWindow):
             self.grid.bastion_visible = False
             self.grid.expanded_rows.clear()
             self.grid.set_rows(rows)
-            self.key_library.changed.emit()
+            self.grid.refresh_key_states(force=True)
             self.select_page(0)
             self.set_status(f"연결 {len(rows)}개를 가져왔습니다. 확인 후 일괄 추가하세요.")
         self.perform(action)
@@ -1747,7 +1777,7 @@ class MainWindow(QMainWindow):
         shell, box = card()
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        self.settings_form = ConnectionForm(key_library=self.key_library)
+        self.settings_form = ConnectionForm()
         self.settings_form.fields["name"].setDisabled(True)
         self.settings_form.fields["name"].setPlaceholderText("연결 이름은 IP로 자동 생성")
         scroll.setWidget(self.settings_form)
@@ -1770,15 +1800,22 @@ class MainWindow(QMainWindow):
         self.profiles.setCurrentText(self.store.state["active_profile"])
         self.profiles.blockSignals(False)
 
-    def manage_keys(self):
-        dialog = FavoriteKeysDialog(self.key_library, self)
-        dialog.exec()
-        dialog.deleteLater()
+    def refresh_key_status(self):
+        if not self.isVisible() or self.registration_thread is not None:
+            return
+        self.grid.refresh_key_states(force=True)
+        for picker in self.findChildren(KeyPicker):
+            if picker.isVisible() and not picker.closed:
+                picker.refresh_validation()
 
     def apply_theme(self):
         tokens = themes.apply(QApplication.instance(), STYLE, self.store.state['theme'], self.store.state['custom_accent'])
         self.setProperty('mobaTheme', tokens)
         self.grid.viewport().update()
+        self.grid.refresh_key_states()
+        for picker in self.findChildren(KeyPicker):
+            if not picker.closed:
+                picker.refresh_validation()
         if self.status.text():
             self.set_status(self.status.text(), getattr(self, 'status_error', False))
 
@@ -2224,10 +2261,6 @@ class MainWindow(QMainWindow):
             self.grid.setFocus()
 
     def escape(self):
-        for picker in self.findChildren(KeyPicker):
-            if picker.combo.completer().popup().isVisible():
-                picker.combo.completer().popup().hide()
-                return
         if self.grid.drag_seed:
             self.grid.cancel_fill()
         else:
@@ -2258,6 +2291,7 @@ class MainWindow(QMainWindow):
             if not self.perform(self.retain_shared_draft):
                 event.ignore()
                 return
+            self.key_status_timer.stop()
             if self.hotkey:
                 self.hotkey.stop()
             event.accept()
