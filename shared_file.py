@@ -176,7 +176,7 @@ class Workspace:
                 self.include_keys = saved['include_keys']
                 self.applied = saved.get('applied', [])
                 self.applied_target = saved.get('applied_target')
-                self.private_keys = saved.get('private_keys', [])
+                self.private_keys = [core.migrate_key_identity(p) for p in saved.get('private_keys', [])]
             except (ValueError, TypeError, KeyError):
                 raise ValueError('공유 파일 작업 기록을 읽지 못했습니다. 기존 기록은 보존했습니다.') from None
 
@@ -200,7 +200,7 @@ class Workspace:
         self.include_keys, self.applied = bool(bundle.keys), []
         self.applied_target = None
         self.private_keys = []
-        history = self.store.state.get('shared_applied', {}).get(core.key_identity(path), {})
+        history = self.store.state.get('shared_applied', {}).get(core.path_identity(path), {})
         self.applied = copy.deepcopy(history.get('rows', []))
         self.applied_target = history.get('target')
         try:
@@ -221,12 +221,13 @@ class Workspace:
 
     def wire(self, rows, *, skip_keys=()):
         packed, keys, names = [], {}, {}
+        private = {core.migrate_key_identity(p) for p in self.private_keys}
         for row in clean(rows):
             item = dict(row)
             for field in portable.KEY_FIELDS:
                 path = row[field]
                 item[field] = ''
-                if path and self.include_keys and core.key_identity(path) not in self.private_keys and core.key_identity(path) not in skip_keys:
+                if path and self.include_keys and core.key_identity(path) not in private and core.key_identity(path) not in skip_keys:
                     data = portable._read_key(path)
                     name = 'keys/' + hashlib.sha256(data).hexdigest() + '.key'
                     keys[name] = data

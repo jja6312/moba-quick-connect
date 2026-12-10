@@ -59,9 +59,10 @@ class KeyPicker(QWidget):
         issue = core.key_path_issue(self.text())
         self.path_edit.setProperty('keyPathInvalid', bool(issue))
         self.path_edit.setStyleSheet('color: ' + themes.color(self, '#ff6b6b').name() + ';' if issue else '')
-        self.path_edit.setToolTip(issue or self.text())
+        tooltip = (issue + '\n\n' if issue else '') + core.key_path_tooltip(self.text())
+        self.path_edit.setToolTip(tooltip)
         self.path_edit.setAccessibleDescription(issue)
-        self.setToolTip(issue or self.text())
+        self.setToolTip(tooltip)
 
     def browse(self):
         self.browsing = True

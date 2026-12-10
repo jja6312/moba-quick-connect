@@ -31,6 +31,7 @@ from key_picker import KeyPicker
 
 KEY_ISSUE_ROLE = int(Qt.ItemDataRole.UserRole) + 42
 GATEWAY_KEY_ISSUE_ROLE = int(Qt.ItemDataRole.UserRole) + 43
+KEY_LOCAL_PATH_ROLE = int(Qt.ItemDataRole.UserRole) + 44
 
 
 STYLE = """
@@ -239,7 +240,8 @@ class ConnectionForm(QWidget):
     def set_row(self, row):
         self.kind = row.get("protocol", "SSH")
         for key, widget in self.fields.items():
-            widget.setText(str(row.get(key, "")))
+            value = row.get(key, "")
+            widget.setText(core.key_path_value(value) if key in portable.KEY_FIELDS else str(value))
         self.key_widget.setVisible(self.kind == "SSH")
         self.jump.blockSignals(True)
         self.jump.setChecked(bool(row.get("bastion_host")))
@@ -320,7 +322,7 @@ class ProtocolDelegate(QStyledItemDelegate):
                 painter.drawRect(option.rect.adjusted(0, 0, -1, -1))
             painter.setFont(option.font)
             painter.setPen(themes.color(self, '#ff6b6b' if issue else "#cfb9ec" if index.data() else "#8f7da9"))
-            text = str(index.data() or '') or ("Bastion 키" if index.row() % 2 else "키 선택")
+            text = str(index.data(KEY_LOCAL_PATH_ROLE) or index.data() or '') or ("Bastion 키" if index.row() % 2 else "키 선택")
             rect = option.rect.adjusted(5, 0, -26, 0)
             if gateway_issue:
                 badge = 'Bastion 오류'
@@ -375,7 +377,7 @@ class ProtocolDelegate(QStyledItemDelegate):
 
     def setEditorData(self, editor, index):
         if isinstance(editor, KeyPicker):
-            editor.setText(index.data() or "")
+            editor.setText(core.key_path_value(index.data() or ""))
         elif isinstance(editor, QComboBox):
             editor.setCurrentText(index.data() or "SSH")
         else:
@@ -383,7 +385,7 @@ class ProtocolDelegate(QStyledItemDelegate):
 
     def setModelData(self, editor, model, index):
         if isinstance(editor, KeyPicker):
-            model.setData(index, editor.text())
+            model.setData(index, core.key_path_value(editor.text()))
         elif isinstance(editor, QComboBox):
             model.setData(index, editor.currentText())
         else:
@@ -565,13 +567,14 @@ class ConnectionGrid(QTableWidget):
                     path = item.text()
                     used.add(path)
                     if path not in self.key_issue_cache:
-                        self.key_issue_cache[path] = core.key_path_issue(path)
-                    issue = self.key_issue_cache[path]
+                        self.key_issue_cache[path] = (core.key_path_value(path), core.key_path_issue(path), core.key_path_tooltip(path))
+                    local, issue, tooltip = self.key_issue_cache[path]
                     item.setData(KEY_ISSUE_ROLE, issue)
+                    item.setData(KEY_LOCAL_PATH_ROLE, local)
                     item.setData(GATEWAY_KEY_ISSUE_ROLE, '')
-                    item.setToolTip(issue or path)
-                    item.setData(Qt.ItemDataRole.AccessibleTextRole, path)
-                    item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, issue)
+                    item.setToolTip((issue + '\n\n' if issue else '') + tooltip)
+                    item.setData(Qt.ItemDataRole.AccessibleTextRole, local)
+                    item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, issue or tooltip)
                     item.setForeground(themes.color(self, '#ff6b6b' if issue else '#cfb9ec'))
             for index, row in enumerate(self.rows()):
                 main, gateway = self.item(index * 2, 5), self.item(index * 2 + 1, 5)
@@ -777,11 +780,11 @@ class ConnectionGrid(QTableWidget):
 
     def copy(self):
         self.commit_editor()
+        rows = [{**r, **{f: core.key_path_value(r.get(f, '')) for f in portable.KEY_FIELDS}} for r in self.rows()]
         if self.whole_rows:
             import io
             output = io.StringIO()
             writer = csv.writer(output, delimiter="\t", lineterminator="\r\n")
-            rows = self.rows()
             writer.writerows([[rows[r].get(f, "") for f in self.FULL_FIELDS] for r in sorted(self.whole_rows)])
             QApplication.clipboard().setText(output.getvalue().rstrip("\r\n"))
             return
@@ -791,7 +794,6 @@ class ConnectionGrid(QTableWidget):
         area = self.selection_rectangle()
         layer = max(0, self.currentRow()) % 2
         fields = self.JUMP_FIELDS if layer else self.MAIN_FIELDS
-        rows = self.rows()
         text = "\r\n".join("\t".join(rows[r].get(fields[c], "") for c in range(area[1], area[3] + 1))
                            for r in range(area[0], area[2] + 1))
         QApplication.clipboard().setText(text)
@@ -1272,10 +1274,12 @@ class MainWindow(QMainWindow):
         self.workspace = None
         self.shared_error = ''
         self.shared_error_snapshot = None
+        core.configure_key_paths(store.state)
         try:
             self.workspace = shared_file.Workspace(store)
         except (OSError, ValueError) as exc:
             self.shared_error = str(exc)
+        core.configure_key_paths(store.state, self.workspace.path if self.workspace else None)
         self.setWindowTitle("Moba Quick Connect " + core.VERSION)
         self.setWindowIcon(icon())
         self.resize(860, 520)
@@ -1505,6 +1509,7 @@ class MainWindow(QMainWindow):
                     return
                 rows = candidate.open(path, accept_keys=True)
         self.workspace = candidate
+        self.update_key_context()
         self.saved_key_approvals = set()
         self.shared_keys.setChecked(candidate.include_keys)
         self.grid.history.clear()
@@ -1551,6 +1556,7 @@ class MainWindow(QMainWindow):
                     return
                 self.workspace.cache.rename(self.store.root / ('shared-detached-' + __import__('uuid').uuid4().hex + '.json'))
             self.workspace = shared_file.Workspace(self.store)
+            self.update_key_context()
             self.shared_error = ''
             self.shared_keys.setChecked(False)
             self.refresh_shared_status()
@@ -1774,6 +1780,17 @@ class MainWindow(QMainWindow):
         exe_row.addWidget(self.exe_field, 1)
         exe_row.addWidget(button("실행 파일 선택", self.pick_exe))
         outer.addLayout(exe_row)
+        outer.addWidget(label('EagerSync 폴더 · 이 PC', 'muted'))
+        cloud_row = QHBoxLayout()
+        self.eagersync_field = line('자동 인식 · 찾지 못하면 EagerSync 폴더를 선택하세요')
+        self.eagersync_field.setReadOnly(True)
+        self.eagersync_field.setAccessibleName('이 PC의 EagerSync 폴더')
+        cloud_row.addWidget(self.eagersync_field, 1)
+        cloud_row.addWidget(button('폴더 선택', self.pick_eagersync))
+        cloud_row.addWidget(button('자동 찾기', lambda: self.set_eagersync_root('')))
+        outer.addLayout(cloud_row)
+        self.eagersync_field.setText(core.key_paths.root_label())
+        self.eagersync_field.setToolTip('Nextcloud 설정 또는 공유 파일 위치에서 자동 인식합니다. 선택한 폴더는 이 PC에만 저장합니다.')
         shell, box = card()
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -1799,6 +1816,54 @@ class MainWindow(QMainWindow):
             self.profiles.addItem(name)
         self.profiles.setCurrentText(self.store.state["active_profile"])
         self.profiles.blockSignals(False)
+
+    def update_key_context(self):
+        core.configure_key_paths(self.store.state, self.workspace.path if self.workspace else None)
+        if hasattr(self, 'eagersync_field'):
+            self.eagersync_field.setText(core.key_paths.root_label())
+        if self.workspace:
+            self.workspace.private_keys = [core.migrate_key_identity(p) for p in self.workspace.private_keys]
+        self.grid.refresh_key_states(force=True)
+        for picker in self.findChildren(KeyPicker):
+            if not picker.closed:
+                picker.refresh_validation()
+
+    def pick_eagersync(self):
+        path = QFileDialog.getExistingDirectory(self, '이 PC의 EagerSync 폴더 선택', core.key_paths.root_label())
+        if path:
+            self.set_eagersync_root(path)
+
+    def set_eagersync_root(self, path):
+        def action():
+            if self.registration_thread is not None:
+                raise ValueError('MobaXterm 반영이 끝난 뒤 폴더를 선택하세요.')
+            if path and (not Path(path).is_absolute() or not Path(path).is_dir()):
+                raise ValueError('이 PC에서 동기화된 EagerSync 폴더를 선택하세요.')
+            self.grid.commit_editor()
+            # Keep portable references when switching an arbitrarily named root.
+            draft = self.settings_form.get_row()
+            expanded = self.settings_form.jump_expand.isChecked()
+            self.settings_draft[self.settings_kind] = {f: draft.get(f, '') for f in core.DEFAULTS[self.settings_kind]}
+            previous = self.store.state.get('eagersync_root', '')
+            former = list(self.store.state.get('eagersync_former_roots', []))
+            prior = {key: copy.deepcopy(self.store.state[key]) for key in ('eagersync_root', 'eagersync_former_roots') if key in self.store.state}
+            history = list(dict.fromkeys([*former, *([previous] if previous else [])]))
+            self.store.state['eagersync_root'] = str(path)
+            self.store.state['eagersync_former_roots'] = history
+            try:
+                self.store.save()
+            except Exception:
+                for key in ('eagersync_root', 'eagersync_former_roots'):
+                    if key in prior:
+                        self.store.state[key] = prior[key]
+                    else:
+                        self.store.state.pop(key, None)
+                raise
+            self.update_key_context()
+            self.settings_form.set_row({'protocol': self.settings_kind, **self.settings_draft[self.settings_kind]})
+            self.settings_form.jump_expand.setChecked(expanded)
+            self.set_status('EagerSync 키 경로를 이 PC의 폴더에 연결했습니다.' if path else 'EagerSync 폴더를 자동으로 찾습니다.')
+        self.perform(action)
 
     def refresh_key_status(self):
         if not self.isVisible() or self.registration_thread is not None:
@@ -1899,6 +1964,7 @@ class MainWindow(QMainWindow):
             self.store.state["profiles"][self.store.state["active_profile"]] = copy.deepcopy(self.settings_draft)
             self.store.state["moba_exe"] = exe
             self.store.save()
+            self.update_key_context()
             if self.hotkey:
                 self.hotkey.selected_moba = exe
             self.change_profile(self.store.state["active_profile"])
@@ -2068,7 +2134,7 @@ class MainWindow(QMainWindow):
         managed = None
         if bound:
             saved_target = self.workspace.applied_target
-            same_target = saved_target and all(core.key_identity(saved_target[k]) == core.key_identity(target.to_dict()[k])
+            same_target = saved_target and all(core.path_identity(saved_target[k]) == core.path_identity(target.to_dict()[k])
                                                for k in ('ini', 'session_file'))
             managed = copy.deepcopy(self.workspace.applied) if same_target else []
         if operation:
@@ -2126,7 +2192,7 @@ class MainWindow(QMainWindow):
             if self.workspace and self.workspace.path:
                 self.workspace.applied = copy.deepcopy(self.registration_rows)
                 self.workspace.applied_target = result['target']
-                self.store.state.setdefault('shared_applied', {})[core.key_identity(self.workspace.path)] = {
+                self.store.state.setdefault('shared_applied', {})[core.path_identity(self.workspace.path)] = {
                     'target': result['target'], 'rows': copy.deepcopy(self.registration_rows)}
                 self.workspace.remember(self.grid.rows())
                 self.store.save()

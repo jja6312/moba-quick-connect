@@ -60,6 +60,17 @@ Moba 원본 파일은 읽기만 하며 실행 중인 Moba를 종료하거나 자
 등록은 기존 MobaXterm 세션에 반영하며 자동 접속하지 않습니다. 필요하면 같은 설정으로 정상 재시작합니다.
 MobaXterm은 별도로 설치해야 하며 이 프로그램에 포함되지 않습니다.
 
+## PC마다 다른 Nextcloud 키 경로 (1.11.0)
+
+예전 PC의 `C:\NextCloud\EagerSync\1keys\team\server.pem`이 현재 PC에서는 `D:\Sync\EagerSync\1keys\team\server.pem`이어도, **EagerSync 아래의 같은 상대 위치**를 사용해 현재 PC의 실제 파일로 연결합니다. `_CurrentDrive_:\NextCloud\EagerSync\...` 표기도 처리합니다. 파일명만 같은 키를 검색하거나 폴더가 다른 키로 대체하지 않습니다.
+
+- 선택한 공유 파일 또는 포터블 Moba 실행 파일의 위치, Nextcloud 클라이언트의 동기화 폴더 설정에서 현재 위치를 찾습니다. 클라이언트의 `localPath`와 `targetPath`를 대응하며 설정은 읽기만 합니다. [Nextcloud 동기화 폴더 정의](https://github.com/nextcloud/desktop/blob/master/src/gui/folder.cpp)
+- 자동 인식이 안 되거나 여러 계정/폴더가 겹치면 **기본값 설정 → EagerSync 폴더 · 이 PC → 폴더 선택**에서 이 PC의 실제 EagerSync 폴더를 고르세요. 폴더 이름이 다르게 설정돼 있어도 선택할 수 있습니다. **자동 찾기**로 자동 인식으로 돌아갑니다.
+- 표와 편집기·복사·Moba 반영은 이 PC의 실제 경로를 사용합니다. 키 칸에 마우스를 올리면 Nextcloud 공통 위치와 이 PC의 경로를 함께 볼 수 있습니다. SSH와 Bastion에 동일하게 적용합니다.
+- 해당 파일이 현재 폴더에 없으면 빨간 표시와 경고를 유지합니다. 경고에서 **확인**을 누르면 계속 진행하고, 키가 없어도 비활성화할 수 있습니다. 폴더 변경은 공유 파일을 즉시 쓰거나 세션을 자동으로 반영하지 않습니다.
+
+폴더 선택은 PC별 설정입니다. 동기화·일시정지 설정을 변경하거나 온라인 전용 키를 자동 다운로드하지 않습니다. 기존 ZIP 형식과 **키 포함** 선택은 그대로입니다. **키 미포함** 공유 파일은 기존대로 실제 키와 연결별 키 경로를 다른 PC에 전달하지 않으므로, 그 PC에서 가져온 기존 경로나 직접 선택한 경로에 이 변환을 적용합니다. 키 포함 파일은 기존처럼 검증한 키를 PC의 가져오기 폴더에 보관합니다.
+
 ## 파일
 
 프로그램은 `%LOCALAPPDATA%\Cloudragon\MobaQuickConnect`에 설치합니다.

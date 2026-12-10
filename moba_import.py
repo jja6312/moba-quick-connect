@@ -84,7 +84,7 @@ def read_snapshot(path):
     if len(paths) > 65:
         raise ValueError('공유 세션 파일은 한 번에 64개까지 가져올 수 있습니다.')
     for source in paths:
-        key = core.key_identity(source)
+        key = core.path_identity(source)
         if key in seen_paths:
             continue
         seen_paths.add(key)
