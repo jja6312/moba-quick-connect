@@ -18,7 +18,7 @@ import uuid
 from vendor import mobaxterm_sessions as codec
 import nextcloud_paths
 
-VERSION = "1.11.1"
+VERSION = "1.11.2"
 key_paths = nextcloud_paths.Resolver()
 FIELDS = ("host", "protocol", "name", "user", "port", "key_path", "folder",
           "bastion_host", "bastion_user", "bastion_port", "bastion_key_path")
@@ -40,7 +40,7 @@ def default_state():
 
 def key_identity(path):
     expanded = expand_key_path(path)
-    relative = key_paths.reference(expanded)
+    relative = key_paths.identity_reference(expanded)
     if relative:
         return 'nextcloud:/eagersync/' + '/'.join(relative).casefold()
     return path_identity(expanded)
@@ -53,8 +53,27 @@ def path_identity(path):
 
 def migrate_key_identity(value):
     # Non-EagerSync entries are already normalized stored IDs, not input paths.
-    relative = key_paths.reference(expand_key_path(value))
+    relative = key_paths.identity_reference(expand_key_path(value))
     return 'nextcloud:/eagersync/' + '/'.join(relative).casefold() if relative else value
+
+
+def key_identity_aliases(value):
+    expanded = expand_key_path(value)
+    aliases = {key_identity(expanded)}
+    for relative in (key_paths.reference(expanded), nextcloud_paths.legacy_reference(expanded)):
+        if relative:
+            aliases.add('nextcloud:/eagersync/' + '/'.join(relative).casefold())
+    return aliases
+
+
+def migrate_key_identities(values):
+    result = []
+    for value in values:
+        # Retain the original exclusion as well as its repaired interpretation.
+        result.append(value)
+        if key_paths.reference(expand_key_path(value)):
+            result.extend(sorted(key_identity_aliases(value)))
+    return list(dict.fromkeys(result))
 
 
 def expand_key_path(value):

@@ -34,6 +34,7 @@ class PlainKeyPathTests(unittest.TestCase):
 
     def edit_key(self, physical=0):
         grid=self.window.grid
+        self.window.activateWindow();grid.setFocus();QTest.qWait(20)
         if physical%2 and grid.isRowHidden(physical):grid.toggle_bastion(physical//2)
         grid.setCurrentCell(physical,5);grid.scrollToItem(grid.item(physical,5));grid.editItem(grid.item(physical,5))
         self.app.processEvents()

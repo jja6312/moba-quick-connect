@@ -176,7 +176,7 @@ class Workspace:
                 self.include_keys = saved['include_keys']
                 self.applied = saved.get('applied', [])
                 self.applied_target = saved.get('applied_target')
-                self.private_keys = [core.migrate_key_identity(p) for p in saved.get('private_keys', [])]
+                self.private_keys = core.migrate_key_identities(saved.get('private_keys', []))
             except (ValueError, TypeError, KeyError):
                 raise ValueError('공유 파일 작업 기록을 읽지 못했습니다. 기존 기록은 보존했습니다.') from None
 
@@ -186,7 +186,23 @@ class Workspace:
         state = {'path': str(self.path), 'base': self.base, 'draft': rows,
                  'include_keys': self.include_keys, 'applied': self.applied,
                  'applied_target': self.applied_target, 'private_keys': self.private_keys}
-        self.store._atomic(self.cache, json.dumps(state, ensure_ascii=False, indent=2).encode('utf-8'))
+        raw = json.dumps(state, ensure_ascii=False, indent=2).encode('utf-8')
+        def needs_recovery(source):
+            return any(core.key_paths.was_repaired(core.expand_key_path(row.get(field, '')))
+                       for row in source for field in portable.KEY_FIELDS)
+        originals = []
+        if self.cache.exists() and needs_recovery(self.draft):
+            originals.append(self.cache.read_bytes())
+        if needs_recovery(rows):
+            originals.append(raw)
+        for original in dict.fromkeys(originals):
+            backup = self.store.root / ('key-path-recovery-' + hashlib.sha256(original).hexdigest()[:24] + '.json')
+            if backup.exists():
+                if backup.is_symlink() or backup.read_bytes() != original:
+                    raise ValueError('키 경로 복구 기록에 다른 파일이 있습니다. 기존 파일을 보존했습니다.')
+            else:
+                self.store._atomic(backup, original)
+        self.store._atomic(self.cache, raw)
         self.draft = copy.deepcopy(rows)
 
     def open(self, path, *, accept_keys=False):
@@ -220,14 +236,17 @@ class Workspace:
         return self.open(path)
 
     def wire(self, rows, *, skip_keys=()):
+        rows = list(rows)
         packed, keys, names = [], {}, {}
-        private = {core.migrate_key_identity(p) for p in self.private_keys}
-        for row in clean(rows):
+        private = set(core.migrate_key_identities(self.private_keys))
+        sources = [r for r in rows if str(r.get('host', '')).strip()]
+        for row, source in zip(clean(rows), sources):
             item = dict(row)
             for field in portable.KEY_FIELDS:
                 path = row[field]
                 item[field] = ''
-                if path and self.include_keys and core.key_identity(path) not in private and core.key_identity(path) not in skip_keys:
+                excluded = bool(core.key_identity_aliases(source.get(field, '')) & private)
+                if path and self.include_keys and not excluded and core.key_identity(path) not in skip_keys:
                     data = portable._read_key(path)
                     name = 'keys/' + hashlib.sha256(data).hexdigest() + '.key'
                     keys[name] = data
