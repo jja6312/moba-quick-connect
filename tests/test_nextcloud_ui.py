@@ -140,5 +140,8 @@ class NextcloudUiTests(unittest.TestCase):
         bad=str(self.sync/'EagerSync'/'EagerSync'/'1keys'/'example.pem')
         self.grid.set_rows([{**core.new_row(self.store.profile),'host':'192.0.2.10','key_path':bad}])
         self.assertIn('여러',self.grid.item(0,5).data(ui.KEY_ISSUE_ROLE))
+        # A keyless document may save connection metadata despite a private
+        # missing path. With key inclusion requested, no candidate may be read.
+        self.window.workspace.include_keys=True
         before=self.window.workspace.path.read_bytes()
         self.assertFalse(self.window.save_shared());self.assertEqual(self.window.workspace.path.read_bytes(),before)
