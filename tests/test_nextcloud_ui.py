@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 from PySide6.QtWidgets import QApplication, QMessageBox
 from PySide6.QtCore import QSettings
+from PySide6.QtTest import QTest
 import app as ui
 import core
 import nextcloud_paths
@@ -43,6 +44,7 @@ class NextcloudUiTests(unittest.TestCase):
         self.assertEqual(item.data(ui.Qt.ItemDataRole.AccessibleTextRole),str(self.key))
 
     def test_copy_uses_actual_current_pc_path_and_editor_starts_with_it(self):
+        self.window.activateWindow();self.grid.setFocus();QTest.qWait(20)
         self.grid.setCurrentCell(0,5);self.grid.copy()
         self.assertEqual(QApplication.clipboard().text(),str(self.key))
         self.grid.editItem(self.grid.item(0,5));self.app.processEvents()
@@ -106,3 +108,40 @@ class NextcloudUiTests(unittest.TestCase):
         mappings=nextcloud_paths.read_sync_folders([cfg])
         self.assertEqual(len(mappings),1);self.assertEqual(mappings[0].local,folder)
         self.assertEqual(mappings[0].remote,('EagerSync',))
+
+    def test_nested_root_recovery_stays_fixed_in_editor_save_and_refresh(self):
+        nested=self.root/'Nextcloud'/'EagerSync'/'EagerSync'
+        key=nested/'1keys'/'example.pem';key.parent.mkdir(parents=True);key.write_bytes(b'SYNTHETIC')
+        self.window.set_eagersync_root(str(nested))
+        with patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.Yes):
+            self.window.bind_shared(self.root/'Connections.zip',create=True)
+        bad=str(nested.joinpath(*(['EagerSync']*6),'1keys','example.pem'))
+        row={**core.new_row(self.store.profile),'host':'192.0.2.10','key_path':bad,
+             'bastion_host':'192.0.2.99','bastion_key_path':bad}
+        self.grid.set_rows([row])
+        self.assertIn('복구',self.grid.item(0,5).toolTip())
+        for _ in range(12):
+            self.window.refresh_key_status();self.assertTrue(self.window.save_shared())
+            current=self.grid.rows()[0]
+            self.assertEqual((current['key_path'],current['bastion_key_path']),(str(key),str(key)))
+            self.assertFalse(self.grid.item(0,5).data(ui.KEY_ISSUE_ROLE))
+        self.window.activateWindow();self.grid.setFocus();QTest.qWait(20)
+        self.grid.setCurrentCell(0,5);self.grid.editItem(self.grid.item(0,5));self.app.processEvents()
+        picker=next(p for p in self.grid.viewport().findChildren(KeyPicker) if p.isVisible() and not p.closed)
+        self.assertEqual(picker.text(),str(key));self.grid.commit_editor()
+        self.assertTrue(list(self.store.root.glob('key-path-recovery-*.json')))
+        self.assertEqual(self.window.workspace.draft[0]['key_path'],str(key))
+
+    def test_ambiguous_recovery_remains_red_and_does_not_publish(self):
+        for relative in ('1keys/example.pem','EagerSync/1keys/example.pem'):
+            key=self.sync/relative;key.parent.mkdir(parents=True,exist_ok=True);key.touch()
+        with patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.Yes):
+            self.window.bind_shared(self.root/'Connections.zip',create=True)
+        bad=str(self.sync/'EagerSync'/'EagerSync'/'1keys'/'example.pem')
+        self.grid.set_rows([{**core.new_row(self.store.profile),'host':'192.0.2.10','key_path':bad}])
+        self.assertIn('여러',self.grid.item(0,5).data(ui.KEY_ISSUE_ROLE))
+        # A keyless document may save connection metadata despite a private
+        # missing path. With key inclusion requested, no candidate may be read.
+        self.window.workspace.include_keys=True
+        before=self.window.workspace.path.read_bytes()
+        self.assertFalse(self.window.save_shared());self.assertEqual(self.window.workspace.path.read_bytes(),before)

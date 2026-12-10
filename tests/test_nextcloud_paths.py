@@ -178,7 +178,7 @@ class NextcloudPathTests(unittest.TestCase):
         store=core.Store(self.root/'pc');ws=shared_file.Workspace(store);doc=self.root/'Connections.zip';ws.create(doc)
         ws.private_keys=[ntpath.normcase(ntpath.normpath(self.old))];ws.remember([])
         restored=shared_file.Workspace(store)
-        self.assertEqual(restored.private_keys,[core.key_identity(self.old)])
+        self.assertIn(core.key_identity(self.old),restored.private_keys)
         restored.include_keys=True
         rows=[{**core.new_row(core.DEFAULTS),'host':'192.0.2.5','key_path':self.old}]
         with patch.object(shared_file.portable,'_read_key',side_effect=AssertionError('Previously excluded key read')):

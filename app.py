@@ -1628,7 +1628,9 @@ class MainWindow(QMainWindow):
                     reviewed_hash = exc.document_hash
             # Preserve empty templates and avoid resetting focus/selection when unchanged.
             templates = [r for r in snapshot if not r.get('host') and not r.get('name')]
-            if rows != shared_file.clean(snapshot):
+            repaired = any(core.key_paths.was_repaired(core.expand_key_path(r.get(f, '')))
+                           for r in snapshot for f in portable.KEY_FIELDS)
+            if rows != shared_file.clean(snapshot) or repaired:
                 self.grid.set_rows(rows + templates or [core.new_row(self.store.profile)])
                 self.grid.refresh_key_states(force=True)
             self.shared_error = ''
@@ -1822,7 +1824,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, 'eagersync_field'):
             self.eagersync_field.setText(core.key_paths.root_label())
         if self.workspace:
-            self.workspace.private_keys = [core.migrate_key_identity(p) for p in self.workspace.private_keys]
+            self.workspace.private_keys = core.migrate_key_identities(self.workspace.private_keys)
         self.grid.refresh_key_states(force=True)
         for picker in self.findChildren(KeyPicker):
             if not picker.closed:
