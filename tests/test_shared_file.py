@@ -112,13 +112,12 @@ class SharedFileTests(unittest.TestCase):
     def test_explicit_key_sharing_is_compatible_and_references_content_hash(self):
         key = self.root / 'only local.key'
         key.write_bytes(b'SYNTHETIC PRIVATE KEY')
-        self.store.add_favorite_key(str(key), 'shared alias')
         self.workspace.include_keys = True
         result = self.workspace.sync([row(key_path=str(key), bastion_host='198.51.100.3',
                                           bastion_key_path=str(key))])
         bundle = portable.read_bundle(self.path)
         self.assertEqual(len(bundle.keys), 1)
-        self.assertEqual(list(bundle.names.values()), ['shared alias'])
+        self.assertEqual(list(bundle.names.values()), [key.name])
         self.assertNotIn(str(self.root), json.dumps(bundle.rows))
         phone = shared.Workspace(core.Store(self.root / 'phone'))
         with self.assertRaises(shared.KeyReview):
@@ -136,10 +135,21 @@ class SharedFileTests(unittest.TestCase):
         with self.assertRaises(shared.KeyReview):
             self.workspace.sync([row()])
         self.assertEqual(before, self.path.read_bytes())
-        self.assertNotIn('phone key', str(self.store.state['favorite_keys']))
+        self.assertNotIn('favorite_keys',self.store.state)
         self.workspace.include_keys = True
         result = self.workspace.sync([row()], accept_keys=True)
         self.assertEqual(Path(result[0]['key_path']).read_bytes(), data)
+
+    def test_legacy_shared_key_label_is_format_metadata_and_survives_edits(self):
+        data = b'SYNTHETIC LEGACY KEY'
+        name = 'keys/' + hashlib.sha256(data).hexdigest() + '.key'
+        self.remote([{**row(), 'key_path': name}], {name: data}, {name: 'Old favorite label'})
+        rows = self.workspace.open(self.path, accept_keys=True)
+        self.assertTrue(Path(rows[0]['key_path']).is_file())
+        self.workspace.sync([{**rows[0], 'user': 'edited'}])
+        bundle = portable.read_bundle(self.path)
+        self.assertEqual(bundle.names[name], 'Old favorite label')
+        self.assertNotIn('favorite_keys', self.store.state)
 
     def test_missing_corrupt_or_unsupported_remote_never_replaced_by_draft(self):
         self.workspace.sync([row()])

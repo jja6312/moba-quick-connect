@@ -28,7 +28,7 @@ class PortableTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def export(self):
-        return portable.export_bundle(self.archive, self.rows, [{'name': 'Prod', 'path': str(self.key)}])
+        return portable.export_bundle(self.archive, self.rows)
 
     def rewrite(self, mutate, extra=None):
         with zipfile.ZipFile(self.archive) as archive:
@@ -41,7 +41,7 @@ class PortableTests(unittest.TestCase):
             for name, raw in data.items():
                 archive.writestr(name, raw)
 
-    def test_other_pc_round_trip_restores_keys_and_aliases_with_local_paths(self):
+    def test_other_pc_round_trip_restores_keys_with_literal_local_paths(self):
         before = (self.key.read_bytes(), self.jump.read_bytes())
         self.assertEqual(self.export(), {'connections': 1, 'keys': 2})
         bundle = portable.read_bundle(self.archive)
@@ -55,15 +55,14 @@ class PortableTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), expected)
         self.assertEqual(self.key.read_bytes(), before[0])
         self.assertEqual(self.jump.read_bytes(), before[1])
-        self.assertIn('Prod', [k['name'] for k in self.store.state['favorite_keys']])
+        self.assertEqual(set(bundle.names.values()), {self.key.name,self.jump.name})
         self.assertEqual(portable.install_bundle(bundle, self.store), rows)
-        self.assertEqual(len(self.store.state['favorite_keys']), 2)
-        self.assertEqual(core.Store(self.store.root).state['favorite_keys'], self.store.state['favorite_keys'])
+        self.assertNotIn('favorite_keys',self.store.state)
         self.assertEqual(self.store.state['connections'], [])  # Review before actual registration.
 
     def test_shared_target_jump_key_is_deduplicated_and_no_unrelated_keys_export(self):
         self.rows[0]['bastion_key_path'] = str(self.key)
-        result = portable.export_bundle(self.archive, self.rows, [{'name': 'Unrelated', 'path': str(self.jump)}])
+        result = portable.export_bundle(self.archive, self.rows)
         self.assertEqual(result['keys'], 1)
         with zipfile.ZipFile(self.archive) as archive:
             self.assertEqual(len(archive.namelist()), 2)
@@ -116,16 +115,16 @@ class PortableTests(unittest.TestCase):
             portable.export_bundle(self.archive, self.rows, overwrite=True)
         self.assertEqual(self.archive.read_bytes(), b'PREVIOUS EXPORT')
 
-    def test_failed_import_save_rolls_back_only_new_import(self):
+    def test_failed_import_validation_rolls_back_only_new_import(self):
         self.export()
         bundle = portable.read_bundle(self.archive)
         self.store.save()
         before = self.store.path.read_bytes()
-        with patch.object(self.store, 'save', side_effect=OSError('fixture failure')):
+        with patch.object(core, 'validate_batch', side_effect=OSError('fixture failure')):
             with self.assertRaises(OSError):
                 portable.install_bundle(bundle, self.store)
         self.assertEqual(self.store.path.read_bytes(), before)
-        self.assertEqual(self.store.state['favorite_keys'], [])
+        self.assertNotIn('favorite_keys',self.store.state)
         self.assertEqual(list((self.store.root / 'imports').iterdir()), [])
 
     def test_changed_previously_imported_key_is_preserved(self):

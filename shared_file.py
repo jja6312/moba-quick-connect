@@ -230,7 +230,7 @@ class Workspace:
                     data = portable._read_key(path)
                     name = 'keys/' + hashlib.sha256(data).hexdigest() + '.key'
                     keys[name] = data
-                    names[name] = self.store.key_label(path) if self.store.favorite_key(path) else Path(path).name
+                    names[name] = portable.key_name(Path(path).name[:120])
                     item[field] = name
             packed.append(item)
         return packed, keys, names
@@ -261,7 +261,9 @@ class Workspace:
                 raise
             if not merged and self.base and not allow_empty:
                 raise ValueError('모든 연결 삭제는 저장 버튼으로 확인하세요.')
-            all_keys, all_names = {**remote.keys, **keys}, {**remote.names, **names}
+            # Preserve existing shared key names as format metadata. They no
+            # longer create local favorites or change the literal path input.
+            all_keys, all_names = {**remote.keys, **keys}, {**names, **remote.names}
             proposed = pack(merged, all_keys, all_names)
             used_names = {r[f] for r in merged for f in portable.KEY_FIELDS if r[f]}
             alias_changed = any(all_names[n] != remote.names.get(n) for n in used_names)

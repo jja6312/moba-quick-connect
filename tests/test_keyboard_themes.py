@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QApplication, QPushButton
 
 import app as ui
 import core
-from key_picker import KeyPicker, ranked_keys
+from key_picker import KeyPicker
 
 
 class KeyboardThemeTests(unittest.TestCase):
@@ -78,7 +78,6 @@ class KeyboardThemeTests(unittest.TestCase):
         rows = grid.rows()
         rows[0].update(name='node-1', host='192.0.2.1', key_path=str(self.key), bastion_host='198.51.100.1')
         rows[1].update(name='node-2', host='192.0.2.2', bastion_host='198.51.100.2')
-        self.store.add_favorite_key(self.key, 'Production')
         grid.set_rows(rows)
         grid.setCurrentCell(0, 0)
         grid.setFocus()
@@ -91,59 +90,6 @@ class KeyboardThemeTests(unittest.TestCase):
         self.assertIn('198.51.100.1', text)
         self.assertIn('198.51.100.2', text)
         self.assertEqual(len(core.parse_clipboard(text)), 2)
-
-    def test_favorites_show_alias_but_store_paths_and_unknown_keys_keep_full_path(self):
-        self.store.add_favorite_key(self.key, 'Production')
-        self.window.key_library.changed.emit()
-        picker = self.window.settings_form.fields['key_path']
-        picker.setText(str(self.key))
-        self.assertEqual(picker.combo.currentText(), 'Production')
-        self.assertEqual(picker.text(), str(self.key))
-        unknown = str(self.root / 'unregistered-key')
-        picker.setText(unknown)
-        self.assertEqual(picker.combo.currentText(), unknown)
-        grid = self.window.grid
-        grid.item(0, 5).setText(str(self.key))
-        self.assertEqual(grid.item(0, 5).text(), str(self.key))
-        self.assertEqual(grid.item(0, 5).data(Qt.ItemDataRole.AccessibleTextRole), 'Production')
-        self.store.rename_favorite_key(self.key, 'Renamed')
-        self.window.key_library.changed.emit()
-        self.assertEqual(grid.item(0, 5).data(Qt.ItemDataRole.AccessibleTextRole), 'Renamed')
-
-    def test_search_highlights_best_alias_and_enter_alone_selects_without_advancing(self):
-        other = self.root / 'other.key'
-        other.write_bytes(b'OTHER SYNTHETIC KEY')
-        self.store.add_favorite_key(other, 'Production backup')
-        self.store.add_favorite_key(self.key, 'Production')
-        self.window.key_library.changed.emit()
-        grid = self.window.grid
-        grid.setCurrentCell(0, 5)
-        grid.editItem(grid.item(0, 5))
-        self.app.processEvents()
-        picker = next(p for p in grid.viewport().findChildren(KeyPicker) if p.isVisible() and not p.closed)
-        QTest.keyClicks(picker.combo, 'production')
-        self.app.processEvents()
-        popup = picker.combo.completer().popup()
-        self.assertTrue(popup.isVisible())
-        self.assertEqual(popup.currentIndex().data(Qt.ItemDataRole.UserRole), str(self.key))
-        QTest.keyClick(picker.combo, Qt.Key.Key_Return)
-        self.app.processEvents()
-        self.assertEqual(picker.text(), str(self.key))
-        self.assertEqual(picker.combo.currentText(), 'Production')
-        self.assertEqual(grid.currentRow(), 0)
-        QTest.keyClick(picker.combo, Qt.Key.Key_Return)
-        self.app.processEvents()
-        self.assertEqual(grid.rows()[0]['key_path'], str(self.key))
-        self.assertEqual(grid.currentRow(), 2)
-
-    def test_rank_exact_prefix_substring_and_typo_choices_deterministically(self):
-        items = [{'name':'Production backup','path':r'C:\keys\backup'},
-                 {'name':'Production','path':r'C:\keys\prod'},
-                 {'name':'Development','path':r'C:\keys\dev'}]
-        for query in ('production', 'prod', 'duct', 'prodction'):
-            self.assertEqual(ranked_keys(items, query)[0]['name'], 'Production')
-        self.assertEqual(ranked_keys(items, r'keys\dev')[0]['name'], 'Development')
-        self.assertEqual(ranked_keys(items, 'unrelated full path'), [])
 
     def test_themes_persist_and_custom_colors_apply_without_changing_connections(self):
         before = list(self.store.state['connections'])

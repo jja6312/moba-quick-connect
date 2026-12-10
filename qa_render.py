@@ -5,10 +5,9 @@ import argparse
 from pathlib import Path
 import tempfile
 from PySide6.QtWidgets import QApplication
-from PySide6.QtTest import QTest
 import app as ui
 import core
-from key_picker import FavoriteKeysDialog, KeyPicker
+from key_picker import KeyPicker
 
 
 def main():
@@ -21,16 +20,15 @@ def main():
     with tempfile.TemporaryDirectory() as temporary:
         store = core.Store(temporary)
         store.state['moba_exe'] = r'C:\Programs\MobaXterm.exe'
-        store.state['favorite_keys'] = [
-            {'name': '운영 서버', 'path': r'C:\Keys\production-key'},
-            {'name': '운영 예비', 'path': r'C:\Keys\production-backup'},
-            {'name': 'Bastion', 'path': r'C:\Keys\bastion.ppk'}]
+        main_key = Path(temporary) / 'production-key.pem'
+        jump_key = Path(temporary) / 'bastion.ppk'
+        main_key.write_bytes(b'SYNTHETIC KEY'); jump_key.write_bytes(b'SYNTHETIC JUMP KEY')
         window = ui.MainWindow(store, dry_run=True, no_tray=True)
         rows = window.grid.rows()
         for index, row in enumerate(rows[:4]):
             row.update(name=f'server-{index + 1:02}', host=f'192.0.2.{index + 11}',
-                       bastion_host='198.51.100.10', key_path=r'C:\Keys\production-key',
-                       bastion_key_path=r'C:\Keys\bastion.ppk')
+                       bastion_host='198.51.100.10', key_path=str(main_key),
+                       bastion_key_path=str(jump_key))
         rows[3]['key_path'] = r'C:\Keys\unregistered-key.pem'
         window.grid.set_rows(rows)
         window.grid.setCurrentCell(0, 0)
@@ -57,20 +55,14 @@ def main():
         window.grid.editItem(window.grid.item(0, 5))
         app.processEvents()
         picker = next(p for p in window.grid.viewport().findChildren(KeyPicker) if p.isVisible() and not p.closed)
-        QTest.keyClicks(picker.combo, 'prod')
+        picker.path_edit.setText(str(main_key))
+        picker.refresh_validation()
         app.processEvents()
-        window.grab().save(str(args.output / '05-key-search.png'))
-        picker.combo.completer().popup().grab().save(str(args.output / '06-ranked-keys.png'))
-        picker.combo.completer().popup().hide()
+        window.grab().save(str(args.output / '05-key-path-editor.png'))
         window.grid.commit_editor()
         window.select_page(1)
         app.processEvents()
         window.grab().save(str(args.output / '07-defaults.png'))
-        manager = FavoriteKeysDialog(window.key_library, window)
-        manager.show()
-        app.processEvents()
-        manager.grab().save(str(args.output / '08-favorite-manager.png'))
-        manager.close()
         window.quitting = True
         window.close()
 

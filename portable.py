@@ -38,10 +38,16 @@ def _read_key(path):
     return data
 
 
-def export_bundle(target, rows, favorites=(), *, overwrite=False, allow_missing_keys=()):
+def key_name(value):
+    name = str(value).strip()
+    if not name or len(name) > 120 or any(ord(c) < 32 for c in name):
+        raise ValueError('키 파일 이름은 1~120자로 입력하세요.')
+    return name
+
+
+def export_bundle(target, rows, *, overwrite=False, allow_missing_keys=()):
     rows = core.validate_batch(rows, check_keys=True, allow_missing_keys=allow_missing_keys)
     keys, names, packed, paths = {}, {}, [], {}
-    aliases = {core.key_identity(item['path']): item['name'] for item in favorites}
     for row in rows:
         copy = dict(row)
         for field in KEY_FIELDS:
@@ -57,7 +63,7 @@ def export_bundle(target, rows, favorites=(), *, overwrite=False, allow_missing_
                 keys[name] = data
                 if sum(map(len, keys.values())) > TOTAL_LIMIT:
                     raise ValueError('키 파일 합계가 64MB를 넘습니다.')
-                names.setdefault(name, aliases.get(identity, Path(row[field]).name))
+                names.setdefault(name, key_name(Path(row[field]).name[:120]))
                 paths[identity] = name
             copy[field] = paths[identity]
         packed.append(copy)
@@ -139,7 +145,7 @@ def read_bundle(path, *, allow_empty=False):
                 if not data or digest != item['sha256'] or name != 'keys/' + digest + '.key':
                     raise ValueError('키 파일 검증에 실패했습니다.')
                 keys[name] = data
-                names[name] = core.Store.favorite_key_name(item['name'])
+                names[name] = key_name(item['name'])
             used = {row[field] for row in rows for field in KEY_FIELDS if row[field]}
             if used != set(keys) or {i.filename for i in entries} != {'manifest.json', *keys}:
                 raise ValueError('연결의 키 참조와 파일 목록이 일치하지 않습니다.')
@@ -172,15 +178,9 @@ def install_bundle(bundle, store):
             created = True
     rows = [{**row, **{field: str(target / Path(row[field]).name) if row[field] else '' for field in KEY_FIELDS}}
             for row in bundle.rows]
-    favorites = list(store.state['favorite_keys'])
-    for name in bundle.keys:
-        path = str(target / Path(name).name)
-        if not store.favorite_key(path):
-            favorites.append({'name': bundle.names[name], 'path': path})
     try:
         if rows:
             core.validate_batch(rows, check_keys=True)
-        store._save_favorites(favorites)
     except Exception:
         if created and target.resolve().parent == imports.resolve():
             shutil.rmtree(target)

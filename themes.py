@@ -52,6 +52,7 @@ def colors(theme='purple', custom='#a475fb'):
     for old in ('#2b233a', '#2b263f', '#2e273f', '#282235', '#382f4e', '#30263e'):
         mapping[old] = jump
     mapping['#ffb1c8'] = '#b62749' if light else '#ffb1c8'
+    mapping['#ff6b6b'] = '#b62749' if light else '#ff7878'
     return {'mapping': mapping, 'window': window, 'card': card, 'base': base, 'text': text,
             'muted': muted, 'accent': accent, 'button_text': button_text, 'border': border,
             'selected': selected, 'jump': jump, 'light': light}
