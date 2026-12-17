@@ -52,15 +52,15 @@ class ScopedRegistrationTests(unittest.TestCase):
             snapshot=self.root/'pc/paused-records'/session_state.snapshot_name(self.target,row)
             self.assertEqual(snapshot.read_bytes(),moba.bookmark_records(before)[session_state.identity(row)])
 
-    def test_changed_selected_record_is_archived_by_identity_and_duplicates_remain_blocked(self):
+    def test_changed_selected_record_is_archived_by_identity_and_duplicate_pause_removes_all(self):
         selected = self.rows[4]
         self.register([],managed=self.rows,pause=[selected])
         self.assertNotIn(session_state.identity(selected),moba.bookmark_records(self.ini.read_bytes()))
         duplicate = core.export_bytes([self.current[0]]) + b'[Bookmarks_20]\nSubRep=Quick Connect\n' + core.session_line(self.current[0]).encode() + b'\n'
         self.ini.write_bytes(duplicate)
-        with self.assertRaisesRegex(ValueError,'여러 개'):
-            self.register([],managed=self.rows,pause=[self.rows[0]])
-        self.assertEqual(self.ini.read_bytes(),duplicate)
+        receipt=self.register([],managed=self.rows,pause=[self.rows[0]])
+        self.assertNotIn(session_state.identity(self.rows[0]),moba.bookmark_records(self.ini.read_bytes()))
+        self.assertEqual(Path(receipt['backup']).read_bytes(),duplicate)
 
     def test_bulk_conflict_replace_uses_reviewed_record_and_key_approval(self):
         with self.assertRaises(moba.BookmarkConflict) as caught:

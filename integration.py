@@ -111,27 +111,73 @@ def same_connection(record, row):
 
 class BookmarkConflict(ValueError):
     """A reviewed record fingerprint, never its opaque/private native fields."""
-    def __init__(self, reference, wanted, record):
+    def __init__(self, reference, wanted, record, *, entries=None):
         self.key = session_state.identity(reference)
         self.wanted = wanted
-        self.record_sha256 = digest(record)
-        self.existing = {'folder': reference['folder'], 'name': reference['name']}
+        self.record_count = len(entries) if entries else 1
+        self.sections = [entry.section for entry in entries] if entries else []
+        self.record_sha256 = bookmark_fingerprint(entries) if entries else digest(record)
+        self.existing_records = [self.describe(reference, entry.record) for entry in entries] if entries else [self.describe(reference, record)]
+        self.existing = self.existing_records[0]
+        super().__init__('MobaXterm에서도 연결이 변경되었습니다. 기존 세션을 보존했습니다: ' + reference['name'])
+
+    @staticmethod
+    def describe(reference, record):
+        existing = {'folder': reference['folder'], 'name': reference['name']}
         try:
             fields = [decode(v) for v in record.split(b'#')[2].split(b'%')]
             if fields[0] == '0':
                 indices = (('host',1),('port',2),('user',3),('key_path',14),('bastion_host',8),
                            ('bastion_port',9),('bastion_user',10),('bastion_key_path',15))
-                self.existing['protocol'] = 'SSH'
+                existing['protocol'] = 'SSH'
             elif fields[0] == '4':
                 indices = (('host',1),('port',2),('user',3),('bastion_host',13),
                            ('bastion_port',14),('bastion_user',15),('bastion_key_path',18))
-                self.existing['protocol'] = 'RDP'
+                existing['protocol'] = 'RDP'
             else:
                 indices = ()
-            self.existing.update({field: fields[index] for field, index in indices})
+            existing.update({field: fields[index] for field, index in indices})
         except (IndexError, ValueError, UnicodeError):
             pass
-        super().__init__('MobaXterm에서도 연결이 변경되었습니다. 기존 세션을 보존했습니다: ' + reference['name'])
+        return existing
+
+
+@dataclass
+class BookmarkEntry:
+    section: str
+    start: int
+    end: int
+    record: bytes
+
+
+def bookmark_groups(raw, *, only=None):
+    """Retain every matching occurrence instead of silently choosing one."""
+    groups = {}
+    for name, start, end in sections(raw):
+        if not re.fullmatch(r'Bookmarks(?:_\d+)?', name, re.I):
+            continue
+        folder = section_values(raw[start:end], name).get('SubRep', '').casefold()
+        at = start
+        for line in raw[start:end].splitlines(keepends=True):
+            if b'=#' in line and not line.lstrip().startswith((b';', b'#')):
+                title, record = line.rstrip(b'\r\n').split(b'=', 1)
+                key = (folder, decode(title).casefold())
+                if only is None or key in only:
+                    groups.setdefault(key, []).append(BookmarkEntry(name, at, at + len(line), record))
+            at += len(line)
+    return groups
+
+
+def bookmark_fingerprint(entries):
+    if len(entries) == 1:
+        return digest(entries[0].record)
+    # Length framing includes count, location and opaque native options. A
+    # review of one duplicate can never authorize replacing a different set.
+    content = bytearray(b'quick-connect-bookmark-group-v1\0')
+    for entry in entries:
+        for value in (entry.section.encode('utf-8'), entry.record):
+            content.extend(len(value).to_bytes(8, 'big')); content.extend(value)
+    return digest(content)
 
 
 def merge_bookmarks(raw, rows):
@@ -143,13 +189,16 @@ def merge_bookmarks(raw, rows):
         identifiers.add(name.casefold())
         if not re.fullmatch(r"Bookmarks(?:_\d+)?", name, re.I):
             continue
-        folder = section_values(raw, name).get("SubRep", "").casefold()
+        folder = section_values(raw[start:end], name).get("SubRep", "").casefold()
         existing = {}
         for line in raw[start:end].splitlines()[1:]:
-            if b"=#" in line:
+            if b"=#" in line and not line.lstrip().startswith((b';', b'#')):
                 label, record = line.split(b"=", 1)
                 existing[decode(label).casefold()] = record
-        folders.setdefault(folder, (end, existing))
+        if folder in folders:
+            folders[folder][1].update(existing)
+        else:
+            folders[folder] = (end, existing)
     grouped = {}
     for row in rows:
         folder = row["folder"].casefold()
@@ -187,45 +236,31 @@ def merge_bookmarks(raw, rows):
 
 
 def reconcile_bookmarks(raw, rows, managed, *, decisions=None, remove_selected=()):
-    """Update/remove only unchanged records previously applied by this document."""
+    """Review a whole duplicate group before replacing it; skip preserves all."""
     requested = {(r['folder'].casefold(), r['name'].casefold()): r for r in rows}
     previous = {(r['folder'].casefold(), r['name'].casefold()): r for r in managed}
     removals = []
-    seen = set()
-    kept = set()
     decisions = decisions or {}
     relevant = requested.keys() | previous.keys() | set(remove_selected)
-    for name, start, end in sections(raw):
-        if not re.fullmatch(r'Bookmarks(?:_\d+)?', name, re.I):
-            continue
-        folder = section_values(raw, name).get('SubRep', '').casefold()
-        at = start
-        for line in raw[start:end].splitlines(keepends=True):
-            if b'=#' in line:
-                title, record = line.rstrip(b'\r\n').split(b'=', 1)
-                key = (folder, decode(title).casefold())
-                if key in relevant:
-                    if key in seen:
-                        raise ValueError('MobaXterm에 같은 이름의 세션이 여러 개 있습니다. 기존 세션을 보존했습니다.')
-                    seen.add(key)
-                    wanted = requested.get(key)
-                    if key in remove_selected:
-                        # Explicit deactivate targets a folder/name, not key
-                        # validity or stale connection metadata. Snapshot first.
-                        removals.append((at, at + len(line)))
-                    elif wanted and same_connection(record, wanted):
-                        pass
-                    elif key in previous and same_connection(record, previous[key]):
-                        removals.append((at, at + len(line)))
-                    else:
-                        choice = decisions.get(key, {})
-                        if choice.get('action') == 'keep':
-                            kept.add(key)
-                        elif choice.get('action') == 'replace' and choice.get('sha256') == digest(record):
-                            removals.append((at, at + len(line)))
-                        else:
-                            raise BookmarkConflict(wanted or previous[key], wanted, record)
-            at += len(line)
+    # A skipped connection must stay skipped even if Moba removes it while
+    # closing. Never recreate it from the shared draft in that case.
+    kept = {key for key, choice in decisions.items() if choice.get('action') == 'keep'} & relevant
+    for key, entries in bookmark_groups(raw, only=relevant).items():
+        wanted = requested.get(key)
+        choice = decisions.get(key, {})
+        if key in remove_selected:
+            # Deactivation targets the exact folder/name, including duplicates.
+            removals.extend((entry.start, entry.end) for entry in entries)
+        elif choice.get('action') == 'keep':
+            kept.add(key)
+        elif choice.get('action') == 'replace' and choice.get('sha256') == bookmark_fingerprint(entries):
+            removals.extend((entry.start, entry.end) for entry in entries)
+        elif len(entries) == 1 and wanted and same_connection(entries[0].record, wanted):
+            pass
+        elif len(entries) == 1 and key in previous and same_connection(entries[0].record, previous[key]) and not choice:
+            removals.append((entries[0].start, entries[0].end))
+        else:
+            raise BookmarkConflict(wanted or previous[key], wanted, entries[0].record, entries=entries)
     for start, end in sorted(removals, reverse=True):
         raw = raw[:start] + raw[end:]
     rows = [row for row in rows if session_state.identity(row) not in kept]
@@ -523,19 +558,10 @@ def atomic_replace(path, before, after, backup_root):
 
 def bookmark_records(raw, *, only=None):
     records = {}
-    for name, start, end in sections(raw):
-        if not re.fullmatch(r'Bookmarks(?:_\d+)?', name, re.I):
-            continue
-        folder = section_values(raw, name).get('SubRep', '').casefold()
-        for line in raw[start:end].splitlines():
-            if b'=#' in line:
-                title, record = line.split(b'=', 1)
-                key = (folder, decode(title).casefold())
-                if only is not None and key not in only:
-                    continue
-                if key in records:
-                    raise ValueError('같은 폴더와 이름의 Moba 세션이 여러 개 있습니다. 기존 파일을 보존했습니다.')
-                records[key] = record
+    for key, entries in bookmark_groups(raw, only=only).items():
+        if len(entries) != 1:
+            raise ValueError('같은 폴더와 이름의 Moba 세션이 여러 개 있습니다. 기존 파일을 보존했습니다.')
+        records[key] = entries[0].record
     return records
 
 
@@ -583,7 +609,7 @@ def open_session(target, row, *, allow_missing_keys=()):
     if not active_view_contains(target, [row]):
         raise ValueError('복원된 MobaXterm 세션을 확인한 뒤 다시 열어주세요.')
     views = [Path(target.ini), *(path for _, path in shared_files(target.ini))]
-    matches = sum(session_state.identity(row) in bookmark_records(path.read_bytes())
+    matches = sum(session_state.identity(row) in bookmark_records(path.read_bytes(), only={session_state.identity(row)})
                   for path in dict.fromkeys(views) if path.is_file())
     if matches != 1:
         raise ValueError('같은 폴더와 이름의 세션이 여러 목록에 있습니다. MobaXterm에서 이름을 구분한 뒤 다시 열어주세요.')
@@ -674,15 +700,18 @@ def register(target, rows, root, progress=lambda message: None, *, timeout=25, m
             before = source.read_bytes()
             after, count = merger(before, rows)
             if pause or disabled:
-                records = bookmark_records(before, only=remove_selected)
+                records = bookmark_groups(before, only=remove_selected)
                 directory = Path(root) / 'paused-records'
                 directory.mkdir(parents=True, exist_ok=True)
                 for row in [*(pause or []), *disabled]:
-                    record = records.get(session_state.identity(row))
-                    if record is not None:
-                        core.Store(root)._atomic(directory / session_state.snapshot_name(target, row), record)
+                    entries = records.get(session_state.identity(row), [])
+                    if entries:
+                        # The complete original file is backed up atomically
+                        # below. Restore one matching connection on activation.
+                        entry = next((e for e in entries if same_connection(e.record, row)), entries[0])
+                        core.Store(root)._atomic(directory / session_state.snapshot_name(target, row), entry.record)
             if resume:
-                present = bookmark_records(before, only={session_state.identity(row) for row in resume})
+                present = bookmark_groups(before, only={session_state.identity(row) for row in resume})
                 after = resume_records(after, [row for row in resume if session_state.identity(row) not in present], target, root)
             backup = atomic_replace(source, before, after, Path(root) / "backups") if after != before else None
             restart(target)

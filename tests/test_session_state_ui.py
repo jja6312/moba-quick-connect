@@ -16,6 +16,7 @@ import session_state
 import shared_file
 from test_session_state import row
 from test_scoped_registration import connections
+from test_duplicate_registration import duplicate_ini
 
 
 class SessionInterfaceTests(unittest.TestCase):
@@ -244,6 +245,62 @@ class SessionInterfaceTests(unittest.TestCase):
             review.assert_called_once();close.assert_not_called()
         self.assertEqual(ini.read_bytes(),before)
         self.assertIsNone(self.window.registration_thread)
+
+    def test_real_warning_and_duplicate_buttons_finish_worker_and_apply_other_rows(self):
+        self.window.shared_timer.stop();self.window.key_status_timer.stop()
+        wanted=row(key_path=r'C:\Example\shared-missing.pem')
+        first=row(user='native-one',key_path=r'_CurrentDrive_:\Example\native.pem')
+        second=row(user='native-two');other=row(name='other',host='192.0.2.11')
+        changed={**other,'user':'shared-edit'}
+        ini=self.root/'Moba.ini';target=integration.Target('MobaXterm.exe',str(ini),str(ini))
+        self.window.dry_run=False
+        for action, button in [('replace','공유 변경 적용'),('keep','이 연결 건너뛰기')]:
+            with self.subTest(action=action):
+                original=duplicate_ini(first,second,other);ini.write_bytes(original);running=[123];seen=[]
+                self.window.grid.set_rows([wanted,changed]);self.window.workspace.applied=[other]
+                self.window.workspace.applied_target=target.to_dict()
+                def click():
+                    dialog=self.app.activeModalWidget()
+                    if not isinstance(dialog,QMessageBox):return
+                    seen.append(dialog.windowTitle())
+                    if dialog.windowTitle()=='키 파일 경로 확인':
+                        dialog.button(QMessageBox.StandardButton.Ok).click();QTimer.singleShot(0,click)
+                    else:
+                        self.assertIn('2개',dialog.text())
+                        self.assertIn('native-one',dialog.detailedText());self.assertIn('native-two',dialog.detailedText())
+                        next(b for b in dialog.buttons() if b.text()==button).click()
+                with patch.object(integration,'find_target',return_value=target), \
+                     patch.object(integration,'matching_pids',side_effect=lambda _:running), \
+                     patch.object(integration,'request_normal_close',side_effect=lambda _:running.clear()), \
+                     patch.object(integration,'restart',side_effect=lambda _:running.append(123)) as restart:
+                    QTimer.singleShot(0,click)
+                    self.window.start_registration([wanted,changed]);self.wait_registration()
+                    restart.assert_called_once()
+                self.assertEqual(seen,['키 파일 경로 확인','MobaXterm 연결 변경 확인'])
+                self.assertIn('반영했습니다',self.window.status.text());self.assertFalse(self.window.status_error)
+                self.assertTrue(self.window.centralWidget().isEnabled());self.assertIsNone(self.window.registration_thread)
+                groups=integration.bookmark_groups(ini.read_bytes())
+                self.assertTrue(integration.same_connection(groups[session_state.identity(other)][0].record,changed))
+                if action=='replace':
+                    self.assertEqual(len(groups[session_state.identity(wanted)]),1)
+                    self.assertTrue(integration.same_connection(groups[session_state.identity(wanted)][0].record,wanted))
+                    self.assertEqual(self.window.workspace.applied,[wanted,changed])
+                else:
+                    self.assertEqual([e.record for e in groups[session_state.identity(wanted)]],
+                                     [e.record for e in integration.bookmark_groups(original)[session_state.identity(wanted)]])
+                    self.assertEqual(self.window.workspace.applied,[changed]);self.assertIn('충돌 1개',self.window.status.text())
+
+    def test_duplicate_cancel_keeps_all_records_and_does_not_start_worker(self):
+        ini=self.root/'Moba.ini';original=duplicate_ini(row(user='one'),row(user='two'))
+        ini.write_bytes(original);target=integration.Target('MobaXterm.exe',str(ini),str(ini))
+        self.window.dry_run=False
+        def cancel():
+            dialog=self.app.activeModalWidget()
+            next(b for b in dialog.buttons() if b.text()=='취소').click()
+        with patch.object(integration,'find_target',return_value=target),patch.object(integration,'request_normal_close') as close:
+            QTimer.singleShot(0,cancel);self.window.start_registration([row()])
+            close.assert_not_called()
+        self.assertEqual(ini.read_bytes(),original);self.assertIsNone(self.window.registration_thread)
 
     def test_bulk_removes_native_sessions_readded_after_local_state_became_inactive(self):
         self.window.shared_timer.stop()
