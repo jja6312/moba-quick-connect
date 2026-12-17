@@ -2088,9 +2088,16 @@ class MainWindow(QMainWindow):
         dialog.setWindowTitle('MobaXterm 연결 변경 확인')
         dialog.setIcon(QMessageBox.Icon.Warning)
         dialog.setTextFormat(Qt.TextFormat.PlainText)
-        dialog.setText(conflict.existing['name'] + '\nMobaXterm에 저장된 정보가 다릅니다. 사용할 변경을 선택하세요.')
-        dialog.setInformativeText('공유 변경을 적용하거나 이 연결을 건너뛰고 나머지만 반영할 수 있습니다.')
-        dialog.setDetailedText('공유 정보\n' + describe(conflict.wanted) + '\n\n현재 MobaXterm\n' + describe(conflict.existing))
+        duplicate = conflict.record_count > 1
+        dialog.setText(conflict.existing['name'] + ('\n같은 폴더와 이름의 Moba 세션이 ' + str(conflict.record_count) + '개 있습니다.'
+                                                   if duplicate else '\nMobaXterm에 저장된 정보가 다릅니다. 사용할 변경을 선택하세요.'))
+        replacement = '기존 항목들을 백업하고 공유 정보 하나로 정리합니다.' if conflict.wanted else '기존 항목들을 백업하고 저장 목록에서 제거합니다.'
+        dialog.setInformativeText(('공유 변경 적용: ' + replacement + '\n'
+                                   '이 연결 건너뛰기: 기존 항목들을 모두 보존하고 나머지 연결은 계속 반영합니다.')
+                                  if duplicate else '공유 변경을 적용하거나 이 연결을 건너뛰고 나머지만 반영할 수 있습니다.')
+        current = '\n\n'.join(('현재 MobaXterm ' + str(index + 1) + ' [' + conflict.sections[index] + ']\n' if duplicate else '현재 MobaXterm\n') + describe(row)
+                               for index, row in enumerate(conflict.existing_records))
+        dialog.setDetailedText('공유 정보\n' + describe(conflict.wanted) + '\n\n' + current)
         replace = dialog.addButton('공유 변경 적용', QMessageBox.ButtonRole.AcceptRole)
         keep = dialog.addButton('이 연결 건너뛰기', QMessageBox.ButtonRole.ActionRole)
         cancel = dialog.addButton('취소', QMessageBox.ButtonRole.RejectRole)
