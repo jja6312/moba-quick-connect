@@ -207,6 +207,9 @@ def install_command(bundle, parent_pid, previous_executable=None, *, pause_on_er
     script += "function Get-UpdateHash([string]$updatePath){$updateHasher=[Security.Cryptography.SHA256]::Create();$updateStream=$null;try{$updateStream=[IO.File]::OpenRead($updatePath);return [BitConverter]::ToString($updateHasher.ComputeHash($updateStream)).Replace('-','').ToLowerInvariant()}finally{if($updateStream){$updateStream.Dispose()};$updateHasher.Dispose()}}\n"
     script += f"$parent=Get-Process -Id {parent_pid} -ErrorAction SilentlyContinue\n"
     script += "if($parent -and -not $parent.WaitForExit(45000)){throw 'Quick Connect is still running. Close it and run Install.cmd.'}\n"
+    # PowerShell can choose another provider location at startup when the
+    # inherited directory contains wildcard characters such as brackets.
+    script += 'Set-Location -LiteralPath ' + powershell_quote(bundle.directory) + '\n'
     if previous_executable:
         # One-file builds also have an outer bootloader process. Wait for that
         # exact executable to finish its cleanup, without stopping any process.

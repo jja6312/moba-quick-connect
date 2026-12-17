@@ -114,7 +114,7 @@ class UpdateDialog(QDialog):
             self.action.setText('새 버전 다운로드'); self.action.show(); self.action.setFocus()
         else:
             self.bundle = value
-            self.summary.setText(f'{value.release.version} 다운로드 완료\n설치하면 현재 입력을 이 PC에 보관하고 앱을 종료한 뒤 새 버전으로 다시 엽니다.')
+            self.summary.setText(f'{value.release.version} 다운로드 완료\n설치하면 연결 입력을 이 PC에 보관하고 앱을 종료한 뒤 새 버전으로 다시 엽니다.')
             self.location.setText('저장 위치\n' + str(value.directory)); self.location.show()
             self.folder.show(); self.action.setText('설치하고 다시 열기'); self.action.show(); self.action.setFocus()
 
