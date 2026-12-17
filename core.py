@@ -18,7 +18,7 @@ import uuid
 from vendor import mobaxterm_sessions as codec
 import nextcloud_paths
 
-VERSION = "1.11.3"
+VERSION = "1.12.0"
 key_paths = nextcloud_paths.Resolver()
 FIELDS = ("host", "protocol", "name", "user", "port", "key_path", "folder",
           "bastion_host", "bastion_user", "bastion_port", "bastion_key_path")

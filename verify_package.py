@@ -18,15 +18,15 @@ def main():
     source_exe = root / 'dist' / core.VERSION / 'MobaQuickConnect.exe'
     archive = CArchiveReader(str(source_exe))
     pyz = archive.open_embedded_archive('PYZ.pyz')
-    for module in ('shared_file', 'portable', 'integration', 'moba_import', 'session_state', 'moba_ui', 'themes', 'key_picker', 'core', 'nextcloud_paths'):
+    for module in ('shared_file', 'portable', 'integration', 'moba_import', 'session_state', 'moba_ui', 'themes', 'key_picker', 'core', 'nextcloud_paths', 'updates', 'update_dialog'):
         assert module in pyz.toc, module
     with tempfile.TemporaryDirectory(prefix='moba-shared-verify-') as temporary:
         base = Path(temporary)
         env = os.environ.copy()
         env.update(CLOUDRAGON_SETUP_NO_PAUSE='1', CLOUDRAGON_SETUP_NO_LAUNCH='1',
-                   CLOUDRAGON_SETUP_PAYLOAD_FILE=str(installer / '_support' / f'moba-quick-connect-v{core.VERSION}-payload.zip'),
                    CLOUDRAGON_SETUP_LOCAL_DATA=str(base / 'local'), CLOUDRAGON_SETUP_MENU=str(base / 'menu'),
                    CLOUDRAGON_SETUP_STARTUP=str(base / 'startup'))
+        env.pop('CLOUDRAGON_SETUP_PAYLOAD_FILE', None)  # Exercise adjacent offline payload discovery.
         result = subprocess.run(['cmd.exe', '/d', '/c', str(installer / 'Install.cmd')],
                                 env=env, capture_output=True, timeout=90)
         assert result.returncode == 0, result.stdout.decode(errors='replace') + result.stderr.decode(errors='replace')
