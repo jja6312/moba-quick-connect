@@ -61,7 +61,7 @@ class UpdateInterfaceTests(unittest.TestCase):
             dialog.action.click();self.wait(lambda:not dialog.busy)
         dialog.bundle.verify();self.assertIn('다운로드 완료',dialog.summary.text())
         with patch('update_dialog.QDesktopServices.openUrl',return_value=True) as opened:
-            dialog.folder.click();self.assertEqual(opened.call_args.args[0].toLocalFile(),str(dialog.bundle.directory))
+            dialog.folder.click();self.assertEqual(Path(opened.call_args.args[0].toLocalFile()),dialog.bundle.directory)
         with patch.object(updates,'launch_install') as launch,patch.object(QApplication,'quit') as quit_app:
             dialog.action.click();launch.assert_called_once();quit_app.assert_called_once()
         self.assertIsNone(self.window.update_dialog)

@@ -196,7 +196,7 @@ def powershell_quote(value):
     return "'" + str(value).replace("'", "''") + "'"
 
 
-def install_command(bundle, parent_pid, previous_executable=None):
+def install_command(bundle, parent_pid, previous_executable=None, *, pause_on_error=True):
     """Wait for this app to exit normally, verify again, then run its installer."""
     if type(parent_pid) is not int or parent_pid <= 0:
         raise ValueError('업데이트를 시작할 프로세스를 확인할 수 없습니다.')
@@ -215,16 +215,19 @@ def install_command(bundle, parent_pid, previous_executable=None):
         script += f"if((Get-FileHash -LiteralPath {powershell_quote(path)} -Algorithm SHA256).Hash.ToLowerInvariant() -cne '{sha}'){{throw 'Downloaded update changed. Download it again.'}}\n"
     script += "$env:CLOUDRAGON_SETUP_NO_PAUSE='1'\n$env:CLOUDRAGON_SETUP_PAYLOAD_FILE=" + powershell_quote(bundle.payload) + '\n'
     script += '& ' + powershell_quote(bundle.installer) + "\nif($LASTEXITCODE -ne 0){throw 'Installation failed. The downloaded files are preserved.'}\n"
-    script = "try{\n" + script + "}catch{Write-Host $_.Exception.Message;Read-Host 'Press Enter to close';exit 1}"
+    error_log = powershell_quote(bundle.directory)
+    pause = ";Read-Host 'Press Enter to close'" if pause_on_error else ''
+    script = ("try{\n" + script + "}catch{Write-Host $_.Exception.Message;try{[IO.File]::WriteAllText((Join-Path " + error_log +
+              " ('update-install-error-'+[Guid]::NewGuid().ToString('N')+'.txt')),$_.Exception.Message,[Text.UTF8Encoding]::new($false))}catch{}" + pause + ";exit 1}")
     return base64.b64encode(script.encode('utf-16le')).decode('ascii')
 
 
-def launch_install(bundle, parent_pid):
+def launch_install(bundle, parent_pid, *, pause_on_error=True):
     if os.name != 'nt':
         raise ValueError('설치는 Windows에서 실행하세요. 다운로드한 폴더에서 Install.cmd를 실행할 수 있습니다.')
     bundle.verify()
     shell = Path(os.environ['WINDIR'])/'System32/WindowsPowerShell/v1.0/powershell.exe'
-    return subprocess.Popen([str(shell), '-NoLogo', '-NoProfile', '-EncodedCommand', install_command(bundle, parent_pid, sys.executable if getattr(sys, 'frozen', False) else None)],
+    return subprocess.Popen([str(shell), '-NoLogo', '-NoProfile', '-EncodedCommand', install_command(bundle, parent_pid, sys.executable if getattr(sys, 'frozen', False) else None, pause_on_error=pause_on_error)],
                             cwd=str(bundle.directory), creationflags=subprocess.CREATE_NEW_CONSOLE | subprocess.CREATE_NEW_PROCESS_GROUP)
 
 

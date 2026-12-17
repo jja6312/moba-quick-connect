@@ -137,9 +137,10 @@ class NativeUpdateHandoffTests(unittest.TestCase):
             root=Path(temporary)/"한글 & O'Neil [updates]";root.mkdir()
             with patch.object(updates,'open_url',side_effect=open_fixture):bundle=updates.download(updates.parse_release(metadata()),root)
             parent=subprocess.Popen([sys.executable,'-c','import time;time.sleep(1)'])
-            process=updates.launch_install(bundle,parent.pid)
+            process=updates.launch_install(bundle,parent.pid,pause_on_error=False)
             try:
-                self.assertEqual(process.wait(timeout=20),0)
+                code=process.wait(timeout=20)
+                self.assertEqual(code,0,'; '.join(p.read_text(encoding='utf-8') for p in bundle.directory.glob('update-install-error-*.txt')))
                 self.assertEqual((bundle.directory/'installed.marker').read_text().strip(),'success')
                 self.assertIsNotNone(parent.poll());bundle.verify()
             finally:
