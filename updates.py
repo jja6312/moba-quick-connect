@@ -202,6 +202,9 @@ def install_command(bundle, parent_pid, previous_executable=None, *, pause_on_er
         raise ValueError('업데이트를 시작할 프로세스를 확인할 수 없습니다.')
     hashes = [(bundle.installer, bundle.release.installer.sha256), (bundle.payload, bundle.release.payload.sha256)]
     script = "$ErrorActionPreference='Stop'\n"
+    # Native 5.1 can inherit a PowerShell 7 module path. Use the same .NET hash
+    # primitive as Install.Core.ps1 rather than depending on Get-FileHash.
+    script += "function Get-UpdateHash([string]$updatePath){$updateHasher=[Security.Cryptography.SHA256]::Create();$updateStream=$null;try{$updateStream=[IO.File]::OpenRead($updatePath);return [BitConverter]::ToString($updateHasher.ComputeHash($updateStream)).Replace('-','').ToLowerInvariant()}finally{if($updateStream){$updateStream.Dispose()};$updateHasher.Dispose()}}\n"
     script += f"$parent=Get-Process -Id {parent_pid} -ErrorAction SilentlyContinue\n"
     script += "if($parent -and -not $parent.WaitForExit(45000)){throw 'Quick Connect is still running. Close it and run Install.cmd.'}\n"
     if previous_executable:
@@ -212,7 +215,7 @@ def install_command(bundle, parent_pid, previous_executable=None, *, pause_on_er
         script += "if($running.Count){throw 'Quick Connect is still running. Close it and run Install.cmd.'}\n"
     for path, sha in hashes:
         if not re.fullmatch('[0-9a-f]{64}', sha): raise ValueError('다운로드 검증 정보를 확인하세요.')
-        script += f"if((Get-FileHash -LiteralPath {powershell_quote(path)} -Algorithm SHA256).Hash.ToLowerInvariant() -cne '{sha}'){{throw 'Downloaded update changed. Download it again.'}}\n"
+        script += f"if((Get-UpdateHash {powershell_quote(path)}) -cne '{sha}'){{throw 'Downloaded update changed. Download it again.'}}\n"
     script += "$env:CLOUDRAGON_SETUP_NO_PAUSE='1'\n$env:CLOUDRAGON_SETUP_PAYLOAD_FILE=" + powershell_quote(bundle.payload) + '\n'
     script += '& ' + powershell_quote(bundle.installer) + "\nif($LASTEXITCODE -ne 0){throw 'Installation failed. The downloaded files are preserved.'}\n"
     error_log = powershell_quote(bundle.directory)
