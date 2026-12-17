@@ -69,7 +69,7 @@ def main():
             report.append({'action':action,'dialogsClicked':clicks,'completed':True,'otherEditApplied':True,
                            'nativeOccurrences':len(groups[session_state.identity(wanted)]),'status':window.status.text()})
         (args.output/'verification.json').write_text(json.dumps({'syntheticOnly':True,'processLifecycleStubbed':True,
-            'actualQtButtonClicks':True,'actualIniWrites':True,'cases':report},ensure_ascii=False,indent=2)+'\n')
+            'actualQtButtonClicks':True,'actualIniWrites':True,'cases':report},ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
         window.quitting=True;window.close()
 
 
