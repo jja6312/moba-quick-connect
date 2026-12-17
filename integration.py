@@ -240,9 +240,11 @@ def reconcile_bookmarks(raw, rows, managed, *, decisions=None, remove_selected=(
     requested = {(r['folder'].casefold(), r['name'].casefold()): r for r in rows}
     previous = {(r['folder'].casefold(), r['name'].casefold()): r for r in managed}
     removals = []
-    kept = set()
     decisions = decisions or {}
     relevant = requested.keys() | previous.keys() | set(remove_selected)
+    # A skipped connection must stay skipped even if Moba removes it while
+    # closing. Never recreate it from the shared draft in that case.
+    kept = {key for key, choice in decisions.items() if choice.get('action') == 'keep'} & relevant
     for key, entries in bookmark_groups(raw, only=relevant).items():
         wanted = requested.get(key)
         choice = decisions.get(key, {})

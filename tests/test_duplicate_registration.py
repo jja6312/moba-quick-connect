@@ -168,3 +168,13 @@ class DuplicateRegistrationTests(unittest.TestCase):
         conflict=caught.exception;self.assertIsNone(conflict.wanted)
         receipt=self.register([],managed=[self.a],decisions={conflict.key:{'action':'replace','sha256':conflict.record_sha256}})
         self.assertNotIn(b'gateway=#',self.ini.read_bytes());self.assertTrue(receipt['active_view_verified'])
+
+    def test_skipped_group_removed_by_moba_is_not_recreated_from_shared_draft(self):
+        conflict=self.review();self.ini.write_bytes(core.export_bytes([self.other]))
+        changed={**self.other,'user':'shared-edit'}
+        receipt=self.register([self.wanted,changed],managed=[self.other],
+                             decisions={conflict.key:{'action':'keep','sha256':conflict.record_sha256}})
+        records=moba.bookmark_records(self.ini.read_bytes())
+        self.assertNotIn(conflict.key,records)
+        self.assertTrue(moba.same_connection(records[session_state.identity(changed)],changed))
+        self.assertEqual(receipt['skipped'],[conflict.key])
