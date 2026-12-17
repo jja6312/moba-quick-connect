@@ -45,7 +45,8 @@ def main():
     url = f"https://github.com/jja6312/moba-quick-connect/releases/download/v{VERSION}/{payload.name}"
     core = (ROOT / "windows/Install.Core.ps1").read_text(encoding="utf-8-sig")
     script = core + "\n" + f"""
-if($env:CLOUDRAGON_SETUP_PAYLOAD_FILE){{$bytes=[IO.File]::ReadAllBytes($env:CLOUDRAGON_SETUP_PAYLOAD_FILE)}}else{{
+$localPayload=Join-Path (Split-Path -Parent $env:CLOUDRAGON_SETUP_SELF) '_support\\{payload.name}'
+if($env:CLOUDRAGON_SETUP_PAYLOAD_FILE){{$bytes=[IO.File]::ReadAllBytes($env:CLOUDRAGON_SETUP_PAYLOAD_FILE)}}elseif([IO.File]::Exists($localPayload)){{$bytes=[IO.File]::ReadAllBytes($localPayload)}}else{{
  [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
  $client=New-Object Net.WebClient
  try{{$bytes=$client.DownloadData('{url}')}}finally{{$client.Dispose()}}

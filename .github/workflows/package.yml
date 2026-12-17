@@ -24,6 +24,7 @@ jobs:
       - run: python qa_key_paths.py qa/key-paths
       - run: python qa_nextcloud_paths.py qa/nextcloud-paths
       - run: python qa_duplicate_registration.py qa/duplicate-registration
+      - run: python qa_updates.py qa/updates
       - name: Verify packaged application and installer
         run: python verify_package.py
       - uses: actions/upload-artifact@v4

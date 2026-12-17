@@ -26,6 +26,7 @@ import themes
 import shared_file
 import moba_import
 import session_state
+import updates
 from windows import ScopedHotkey, discover_moba, reveal_window
 from key_picker import KeyPicker
 
@@ -1270,6 +1271,7 @@ class MainWindow(QMainWindow):
         self.hotkey = None
         self.registration_thread = None
         self.registration_operation = None
+        self.update_dialog = None
         self.moba_reviewing = False
         self.workspace = None
         self.shared_error = ''
@@ -1325,9 +1327,14 @@ class MainWindow(QMainWindow):
         menu.addAction("입력한 연결 내보내기 (키 포함)", self.export_current_package)
         menu.addAction("등록 기록 내보내기 (키 포함)", lambda: self.perform(lambda: self.export_package_rows(self.store.state["connections"])))
         menu.addAction("MobaXterm 세션 파일만 내보내기", self.export_bulk)
+        menu.addSeparator()
+        menu.addAction('새 버전 확인', self.show_updates)
         files.setMenu(menu)
         header.addWidget(files)
         header.addWidget(button("기본값 설정", lambda: self.select_page(1), "quiet"))
+        self.update_button = button('업데이트', self.show_updates, 'quiet')
+        self.update_button.setToolTip('현재 ' + core.VERSION + ' · 새 버전 확인 및 다운로드')
+        header.addWidget(self.update_button)
         header.addWidget(button("숨기기", self.hide, "quiet"))
         body.addLayout(header)
         self.pages = QStackedWidget()
@@ -1347,6 +1354,13 @@ class MainWindow(QMainWindow):
         if self.workspace and self.workspace.path:
             self.grid.set_rows(self.workspace.draft or [core.new_row(self.store.profile)])
             self.shared_keys.setChecked(self.workspace.include_keys)
+        elif isinstance(self.store.state.get('update_resume_rows'), list):
+            restored = self.store.state.pop('update_resume_rows')
+            self.grid.set_rows(restored)
+            try:
+                self.store.save()
+            except OSError:
+                self.store.state['update_resume_rows'] = restored
         self.refresh_shared_status(self.shared_error)
         self.shared_timer = QTimer(self)
         self.shared_timer.setInterval(2500)
@@ -1367,6 +1381,7 @@ class MainWindow(QMainWindow):
             menu = QMenu()
             menu.addAction("빠른 연결", self.show_popup)
             menu.addAction("기본값 설정", lambda: (self.show_popup(), self.select_page(1)))
+            menu.addAction('새 버전 확인', self.show_updates)
             menu.addSeparator()
             menu.addAction("종료", self.quit_app)
             self.tray.setContextMenu(menu)
@@ -2342,6 +2357,10 @@ class MainWindow(QMainWindow):
             self.hide()
 
     def quit_app(self):
+        if self.update_dialog and self.update_dialog.busy:
+            self.update_dialog.reject()
+            self.set_status('업데이트 작업을 취소하고 있습니다. 끝난 뒤 종료하세요.')
+            return
         if self.registration_thread is not None:
             self.set_status("세션 추가가 끝난 뒤 종료해주세요.")
             return
@@ -2355,6 +2374,8 @@ class MainWindow(QMainWindow):
         QApplication.instance().quit()
 
     def closeEvent(self, event):
+        if self.update_dialog and self.update_dialog.busy:
+            self.update_dialog.reject(); event.ignore(); return
         if self.registration_thread is not None:
             self.hide()
             event.ignore()
@@ -2370,6 +2391,39 @@ class MainWindow(QMainWindow):
             if self.hotkey:
                 self.hotkey.stop()
             event.accept()
+
+    def show_updates(self):
+        if self.registration_thread is not None:
+            self.set_status('MobaXterm 반영이 끝난 뒤 업데이트를 확인하세요.', True); return
+        if self.update_dialog:
+            self.update_dialog.show(); self.update_dialog.raise_(); self.update_dialog.activateWindow(); return
+        from update_dialog import UpdateDialog
+        self.update_dialog = UpdateDialog(self, self.install_update)
+        self.update_dialog.finished.connect(self.updates_closed)
+        self.update_dialog.show()
+
+    def updates_closed(self):
+        dialog = self.update_dialog; self.update_dialog = None
+        if dialog: dialog.deleteLater()
+
+    def install_update(self, bundle):
+        if self.registration_thread is not None:
+            raise ValueError('MobaXterm 반영이 끝난 뒤 업데이트를 설치하세요.')
+        def preserve():
+            self.grid.commit_editor()
+            if self.workspace and self.workspace.path:
+                self.retain_shared_draft()
+            else:
+                self.store.state['update_resume_rows'] = self.grid.rows()
+                self.store.save()
+        if not self.perform(preserve):
+            raise ValueError('현재 입력을 보관하지 못했습니다. 오류를 확인한 뒤 다시 설치하세요.')
+        updates.launch_install(bundle, os.getpid())
+        self.quitting = True
+        if self.hotkey: self.hotkey.stop()
+        if self.tray: self.tray.hide()
+        QApplication.instance().quit()
+        return True
 
 
 def main():
