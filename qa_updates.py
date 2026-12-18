@@ -26,7 +26,8 @@ def main():
         window.shared_timer.stop();window.key_status_timer.stop();window.show();application.processEvents()
         def capture(widget,name):application.processEvents();widget.grab().save(str(args.output/name))
         capture(window,'01-update-button.png');window.resize(760,420);capture(window,'02-minimum-window.png')
-        data=metadata();data['body']='합성 화면입니다. 실제 배포 정보가 아닙니다.\n\n- 새 버전 확인과 다운로드\n- 기존 연결과 입력 보관\n- 설치 후 앱 다시 열기'
+        major,minor,patch_version=updates.version_tuple(core.VERSION)
+        data=metadata(f'{major}.{minor}.{patch_version+1}');data['body']='합성 화면입니다. 실제 배포 정보가 아닙니다.\n\n- 새 버전 확인과 다운로드\n- 기존 연결과 입력 보관\n- 설치 후 앱 다시 열기'
         release=updates.parse_release(data)
         dialog=UpdateDialog(window,lambda bundle:True,auto_check=False);dialog.show()
         def wait():

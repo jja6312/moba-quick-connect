@@ -24,7 +24,8 @@ class UpdateInterfaceTests(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name)
         self.store=core.Store(self.root/'pc');self.window=ui.MainWindow(self.store,dry_run=True,no_tray=True)
         self.window.shared_timer.stop();self.window.key_status_timer.stop()
-        self.release=updates.parse_release(metadata())
+        major, minor, patch_version = updates.version_tuple(core.VERSION)
+        self.release=updates.parse_release(metadata(f'{major}.{minor}.{patch_version+1}'))
 
     def wait(self,predicate):
         deadline=time.monotonic()+5
@@ -55,7 +56,7 @@ class UpdateInterfaceTests(unittest.TestCase):
         self.window.bind_shared(self.root/'Connections.zip',create=True)
         row={**core.new_row(self.store.profile),'name':'unsaved-edit','host':'192.0.2.15'}
         self.window.grid.set_rows([row]);before=self.window.workspace.path.read_bytes()
-        dialog=self.show();self.assertIn('1.12.1',dialog.summary.text())
+        dialog=self.show();self.assertIn(self.release.version,dialog.summary.text())
         self.assertEqual(dialog.notes.toPlainText(),self.release.notes)
         with patch('update_dialog.QStandardPaths.writableLocation',return_value=str(self.root/'downloads')),patch.object(updates,'open_url',side_effect=open_fixture):
             dialog.action.click();self.wait(lambda:not dialog.busy)
