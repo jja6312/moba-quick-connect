@@ -645,9 +645,12 @@ def preview_registration(target, rows, managed=None, *, pause=None, resume=None,
                                decisions=decisions, remove_selected=removals)
 
 
-def register(target, rows, root, progress=lambda message: None, *, timeout=25, managed=None, pause=None, resume=None, allow_missing_keys=(), decisions=None, disabled=()):
+def register(target, rows, root, progress=lambda message: None, *, timeout=25, managed=None, pause=None, resume=None, allow_missing_keys=(), decisions=None, disabled=(), restore=()):
     rows, managed, remove_selected = registration_scope(rows, managed, pause=pause, resume=resume, disabled=disabled)
     rows = core.validate_batch(rows, check_keys=True, allow_missing_keys=allow_missing_keys) if rows else []
+    # Bulk reflection can restore a subset while still applying every other row.
+    restoring = {session_state.identity(row) for row in [*(resume or []), *restore]}
+    restore = [row for row in rows if session_state.identity(row) in restoring]
     if managed is not None:
         managed = core.validate_batch(managed) if managed else []
     merger = lambda raw, requested: reconcile_bookmarks(raw, requested, managed or [], decisions=decisions, remove_selected=remove_selected)
@@ -663,7 +666,7 @@ def register(target, rows, root, progress=lambda message: None, *, timeout=25, m
         # Explicit pause/resume also refreshes Moba's in-memory session cache.
         # A shared file can be current while the running UI still holds an old
         # host for the same name; never open that stale record on activation.
-        if not pause and not resume and not disabled and not requested_additions and pids and active_view_contains(target, rows, managed, decisions=decisions):
+        if not pause and not restore and not disabled and not requested_additions and pids and active_view_contains(target, rows, managed, decisions=decisions):
             return {"added": 0, "requested": len(rows), "target": target.to_dict(), "backup": None,
                     "source_sha256": digest(original), "active_view_verified": True, 'skipped': skipped}
         pending = Path(target.pending) if target.pending else None
@@ -710,9 +713,10 @@ def register(target, rows, root, progress=lambda message: None, *, timeout=25, m
                         # below. Restore one matching connection on activation.
                         entry = next((e for e in entries if same_connection(e.record, row)), entries[0])
                         core.Store(root)._atomic(directory / session_state.snapshot_name(target, row), entry.record)
-            if resume:
-                present = bookmark_groups(before, only={session_state.identity(row) for row in resume})
-                after = resume_records(after, [row for row in resume if session_state.identity(row) not in present], target, root)
+            if restore:
+                present = bookmark_groups(before, only={session_state.identity(row) for row in restore})
+                after = resume_records(after, [row for row in restore if session_state.identity(row) not in present
+                                             and session_state.identity(row) not in skipped], target, root)
             backup = atomic_replace(source, before, after, Path(root) / "backups") if after != before else None
             restart(target)
             deadline = time.monotonic() + 20

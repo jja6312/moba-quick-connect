@@ -13,6 +13,41 @@ def row(**values):
 
 
 class SessionStateTests(unittest.TestCase):
+    def test_staged_choices_keep_applied_baseline_across_restart_and_undo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = core.Store(tmp); key = state.identity(row())
+            state.stage_disabled(store, 'first.zip', {key})
+            store = core.Store(tmp)
+            self.assertEqual(state.disabled(store, 'first.zip'), {key})
+            self.assertEqual(state.applied_disabled(store, 'first.zip'), set())
+            state.stage_disabled(store, 'first.zip', set())
+            self.assertEqual(state.applied_disabled(store, 'first.zip'), set())
+            state.stage_disabled(store, 'first.zip', {key})
+            state.mark_applied(store, 'first.zip')
+            state.stage_disabled(store, 'first.zip', set())
+            state.mark_applied(store, 'first.zip', skipped={key})
+            self.assertEqual(state.applied_disabled(core.Store(tmp), 'first.zip'), {key})
+            state.mark_applied(store, 'first.zip')
+            self.assertFalse(state.applied_disabled(core.Store(tmp), 'first.zip'))
+            self.assertFalse(state.disabled(store, 'second.zip'))
+
+    def test_legacy_disabled_migrates_and_rename_keeps_pending_reactivation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = core.Store(tmp); old, new = state.identity(row()), state.identity(row(name='renamed'))
+            state.save_disabled(store, 'first.zip', {old})
+            state.stage_disabled(store, 'first.zip', {new}, renames={old:new})
+            state.stage_disabled(store, 'first.zip', set())
+            self.assertEqual(state.applied_disabled(core.Store(tmp), 'first.zip'), {new})
+
+    def test_staged_save_failure_rolls_back_both_choice_maps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = core.Store(tmp)
+            with patch.object(store, 'save', side_effect=OSError('disk')):
+                with self.assertRaises(OSError):
+                    state.stage_disabled(store, 'first.zip', {state.identity(row())})
+            self.assertNotIn('moba_disabled', store.state)
+            self.assertNotIn('moba_applied_disabled', store.state)
+
     def test_pause_only_selected_imported_record_and_keep_unrelated(self):
         a, b = row(), row(name='other', host='192.0.2.11')
         wanted, managed, excluded = state.plan([], [a], set(), enable=False)

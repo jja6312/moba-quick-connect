@@ -29,6 +29,8 @@ Shared connections and this PC's settings have separate storage. Drafts, local k
 - After successful download, show the saved location and separate choices: **다운로드 폴더 열기**, **설치하고 다시 열기**, or **닫기**. Download completion does not start installation. A folder-open request can fail; keep the location and manual `Install.cmd` route available.
 - Installation first preserves current connection input on this PC, including input created before choosing a shared file. Abort if preservation fails or MobaXterm reflection is in progress. The separate installer waits for this app to exit normally, verifies the downloaded files again, then installs and reopens it. Updating does not close MobaXterm or reflect connections.
 
+- Row activation checkboxes and the all-active/all-inactive controls save device-local desired choices only. They do not close/restart MobaXterm or open a session. **MobaXterm 반영** applies these choices together; only successfully reactivated sessions request opening afterward. Pending choices survive cancellation, failure and app restart.
+
 ## Product Principles
 
 - Require explicit choices for checking, downloading and installing an update.
