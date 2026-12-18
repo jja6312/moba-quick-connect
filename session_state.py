@@ -24,6 +24,44 @@ def save_disabled(store, document, values):
         raise
 
 
+def applied_disabled(store, document):
+    """Last successfully applied choices; old versions applied toggles at once."""
+    saved = store.state.get('moba_applied_disabled', {})
+    key = core.path_identity(document)
+    return {tuple(pair) for pair in saved[key]} if key in saved else disabled(store, document)
+
+
+def _save_choices(store, document, values, applied):
+    fields = ('moba_disabled', 'moba_applied_disabled')
+    before = {field: copy.deepcopy(store.state.get(field)) for field in fields}
+    key = core.path_identity(document)
+    for field, choice in zip(fields, (values, applied)):
+        store.state.setdefault(field, {})[key] = sorted(choice)
+    try:
+        store.save()
+    except Exception:
+        for field, value in before.items():
+            if value is None:
+                store.state.pop(field, None)
+            else:
+                store.state[field] = value
+        raise
+
+
+def stage_disabled(store, document, values, *, renames=None):
+    applied = applied_disabled(store, document)
+    if renames:
+        applied = {renames.get(key, key) for key in applied}
+    _save_choices(store, document, values, applied)
+
+
+def mark_applied(store, document, *, skipped=()):
+    desired = disabled(store, document)
+    # A skipped reactivation still needs its restore/open on a later apply.
+    applied = desired | (applied_disabled(store, document) & set(skipped))
+    _save_choices(store, document, desired, applied)
+
+
 def plan(applied, selected, excluded, *, enable):
     """Only selected sessions change; unrelated unregistered rows aren't added."""
     chosen = {identity(row): row for row in selected}

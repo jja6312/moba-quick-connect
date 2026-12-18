@@ -61,7 +61,9 @@ class SessionInterfaceTests(unittest.TestCase):
             restored.grid.setCurrentCell(0, 0)
             restored.change_sessions(enable=True)
             self.assertFalse(restored.row_paused(row()))
-            self.assertEqual(restored.workspace.applied, [row()])
+            self.assertEqual(restored.workspace.applied, [])
+            restored.register_bulk()
+            self.assertEqual(len(restored.workspace.applied), 2)
             self.assertEqual(len(restored.grid.rows()), 2)
         finally:
             restored.shared_timer.stop()
@@ -82,16 +84,20 @@ class SessionInterfaceTests(unittest.TestCase):
         self.assertTrue(self.window.row_paused(row(name='renamed')))
         self.assertFalse(self.window.row_paused(row()))
 
-    def test_cancel_does_not_change_choice_or_start_worker(self):
+    def test_toggle_does_not_confirm_check_keys_or_start_native_work(self):
         self.window.dry_run = False
-        with patch.object(ui.QMessageBox, 'question', return_value=QMessageBox.StandardButton.No), patch.object(self.window, 'start_registration') as start:
+        with patch.object(QMessageBox, 'question', side_effect=AssertionError('Toggle showed confirmation')), \
+             patch.object(self.window, 'review_key_paths', side_effect=AssertionError('Toggle checked keys')), \
+             patch.object(self.window, 'start_registration') as start:
             self.window.change_sessions(enable=False)
+            self.window.change_sessions(enable=True)
             start.assert_not_called()
         self.assertFalse(self.window.row_paused(row()))
+        self.assertEqual(self.window.workspace.applied, [])
 
     def test_worker_opens_only_after_successful_restore(self):
         target = integration.Target('MobaXterm.exe', 'profile.ini', 'sessions.ini')
-        worker = ui.RegistrationWorker(target, [row()], self.store.root, [], {'enable': True, 'selected': [row()]})
+        worker = ui.RegistrationWorker(target, [row()], self.store.root, [], [row()])
         received = []
         worker.finished.connect(received.append)
         with patch.object(integration, 'register', return_value={'target': target.to_dict()}) as register, patch.object(integration, 'open_session') as opened:
@@ -105,7 +111,7 @@ class SessionInterfaceTests(unittest.TestCase):
 
     def test_open_failure_is_reported_as_restored_not_network_success(self):
         target = integration.Target('MobaXterm.exe', 'profile.ini', 'sessions.ini')
-        worker = ui.RegistrationWorker(target, [row()], self.store.root, [], {'enable': True, 'selected': [row()]})
+        worker = ui.RegistrationWorker(target, [row()], self.store.root, [], [row()])
         received = []
         worker.finished.connect(received.append)
         with patch.object(integration, 'register', return_value={'target': target.to_dict()}), patch.object(integration, 'open_session', side_effect=OSError('open failed')):
@@ -129,19 +135,19 @@ class SessionInterfaceTests(unittest.TestCase):
         self.assertTrue(all(self.window.row_paused(r) for r in self.window.grid.rows()))
         self.window.resume_action.click()
         self.assertFalse(any(self.window.row_paused(r) for r in self.window.grid.rows()))
-        self.assertEqual(len(self.window.workspace.applied), 2)
+        self.assertEqual(self.window.workspace.applied, [])
         with patch.object(self.window, 'start_registration') as start:
             self.window.resume_action.click()
             start.assert_not_called()
 
-    def test_cancel_row_toggle_restores_visible_state(self):
+    def test_failed_choice_save_restores_visible_state(self):
         self.window.show(); self.app.processEvents()
-        self.window.dry_run = False
         toggle = self.window.grid.verticalHeader().toggles[0]
-        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No):
+        with patch.object(self.store, 'save', side_effect=OSError('disk full')):
             toggle.click()
         self.assertTrue(toggle.isChecked())
         self.assertFalse(self.window.row_paused(row()))
+        self.assertIn('disk full', self.window.status.text())
 
     def test_removed_rows_hide_their_toggles_before_deferred_widget_cleanup(self):
         self.window.show(); self.app.processEvents()
@@ -173,7 +179,7 @@ class SessionInterfaceTests(unittest.TestCase):
         missing = str(self.root/'missing.pem'); selected = row(key_path=missing)
         approved = {core.key_identity(missing)}
         target = integration.Target('MobaXterm.exe', 'profile.ini', 'sessions.ini')
-        worker = ui.RegistrationWorker(target, [selected], self.store.root, [], {'enable': True, 'selected': [selected]}, approved)
+        worker = ui.RegistrationWorker(target, [selected], self.store.root, [], [selected], approved)
         with patch.object(integration, 'register', return_value={'target': target.to_dict()}) as register, patch.object(integration, 'open_session') as opened:
             worker.run()
             self.assertEqual(register.call_args.kwargs['allow_missing_keys'], approved)
@@ -187,42 +193,78 @@ class SessionInterfaceTests(unittest.TestCase):
             time.sleep(.01)
         self.fail('Registration worker did not finish')
 
-    def test_real_worker_toggles_one_of_six_rows_despite_unrelated_key_and_native_drift(self):
-        self.window.shared_timer.stop()
-        rows=connections();current=[dict(r) for r in rows]
-        current[4].update(user='native-edit',bastion_key_path=r'C:\Example\missing-native.pem')
-        ini=self.root/'Moba.ini';ini.write_bytes(core.export_bytes(current))
-        original=integration.bookmark_records(ini.read_bytes())
-        target=integration.Target('MobaXterm.exe',str(ini),str(ini));running=[123]
-        self.window.grid.set_rows(rows);self.window.workspace.applied=rows
-        self.window.workspace.applied_target=target.to_dict();self.window.dry_run=False
-        shared_before=self.window.workspace.path.read_bytes()
-        with patch.object(integration,'find_target',return_value=target), \
-             patch.object(integration,'matching_pids',side_effect=lambda _:running), \
-             patch.object(integration,'request_normal_close',side_effect=lambda _:running.clear()), \
-             patch.object(integration,'restart',side_effect=lambda _:running.append(123)), \
-             patch.object(integration,'open_session') as opened, \
-             patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.Yes), \
-             patch.object(self.window,'save_shared',side_effect=AssertionError('Toggle published whole shared document')), \
-             patch.object(self.window,'review_key_paths',side_effect=AssertionError('Deactivate checked keys')):
-            self.window.change_sessions(enable=False,indices=[0]);self.wait_registration()
-            self.assertTrue(self.window.row_paused(rows[0]))
-            self.assertEqual(integration.bookmark_records(ini.read_bytes()),{k:v for k,v in original.items() if k!=session_state.identity(rows[0])})
-            self.window.change_sessions(enable=False,indices=[1]);self.wait_registration()
-            self.assertTrue(self.window.row_paused(rows[1]))
+    def test_real_worker_defers_mixed_choices_then_applies_once_and_opens_only_restored(self):
+        self.window.shared_timer.stop(); self.window.key_status_timer.stop()
+        rows = [row(), row(name='other', host='192.0.2.11'), row(name='third', host='192.0.2.12')]
+        ini = self.root/'Moba.ini'
+        original = core.export_bytes(rows).replace(b'MobaFont%10', b'MobaFont%15')
+        ini.write_bytes(original)
+        target = integration.Target('MobaXterm.exe', str(ini), str(ini)); running = [123]
+        self.window.grid.set_rows(rows); self.window.workspace.applied = rows
+        self.window.workspace.applied_target = target.to_dict(); self.window.dry_run = False
+        with patch.object(integration, 'find_target', return_value=target), \
+             patch.object(integration, 'matching_pids', side_effect=lambda _:running), \
+             patch.object(integration, 'request_normal_close', side_effect=lambda _:running.clear()) as close, \
+             patch.object(integration, 'restart', side_effect=lambda _:running.append(123)) as restart, \
+             patch.object(integration, 'open_session') as opened, \
+             patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            self.window.change_sessions(enable=False, indices=[0, 1])
+            self.window.change_sessions(enable=True, indices=[0])
+            self.assertEqual(ini.read_bytes(), original)
+            close.assert_not_called(); restart.assert_not_called(); opened.assert_not_called()
+            self.window.bulk_action.click(); self.wait_registration()
+            close.assert_called_once(); restart.assert_called_once(); opened.assert_not_called()
+            self.assertNotIn(session_state.identity(rows[1]), integration.bookmark_records(ini.read_bytes()))
+            self.assertEqual(session_state.applied_disabled(self.store, self.window.workspace.path), {session_state.identity(rows[1])})
+            before = ini.read_bytes(); close.reset_mock(); restart.reset_mock()
+            self.window.change_sessions(enable=True, indices=[1])
+            self.window.change_sessions(enable=False, indices=[0])
+            # An unrelated edit must also be reflected when restoring a subset.
+            self.window.grid.item(4, core.FIELDS.index('user')).setText('edited')
+            self.assertEqual(ini.read_bytes(), before)
+            close.assert_not_called(); opened.assert_not_called()
+            self.window.bulk_action.click(); self.wait_registration()
+            close.assert_called_once(); restart.assert_called_once()
+            opened.assert_called_once_with(target, rows[1])
+            records = integration.bookmark_records(ini.read_bytes())
+            self.assertNotIn(session_state.identity(rows[0]), records)
+            self.assertIn(b'MobaFont%15', records[session_state.identity(rows[1])])
+            self.assertTrue(integration.same_connection(records[session_state.identity(rows[2])], {**rows[2], 'user':'edited'}))
+            self.assertIn('세션 1개 열기', self.window.status.text())
+            self.window.bulk_action.click(); self.wait_registration()
+            opened.assert_called_once()
+
+    def test_cancel_apply_keeps_choices_for_later_and_does_not_close_moba(self):
+        self.window.workspace.applied = self.window.grid.rows()
+        self.window.dry_run = False
+        self.window.change_sessions(enable=False, indices=[0])
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No), \
+             patch.object(integration, 'request_normal_close') as close:
+            self.window.register_bulk()
+            close.assert_not_called()
+        self.assertTrue(self.window.row_paused(row()))
+        self.assertEqual(session_state.applied_disabled(self.store, self.window.workspace.path), set())
+        self.assertIsNone(self.window.registration_thread)
+
+    def test_failed_apply_retains_reactivation_until_successful_retry(self):
+        self.window.shared_timer.stop(); self.window.key_status_timer.stop()
+        session_state.save_disabled(self.store, self.window.workspace.path, {session_state.identity(row())})
+        self.window.change_sessions(enable=True, indices=[0])
+        ini = self.root/'Moba.ini'; ini.write_bytes(core.export_bytes([row(name='other', host='192.0.2.11')]))
+        target = integration.Target('MobaXterm.exe', str(ini), str(ini))
+        self.window.dry_run = False
+        with patch.object(integration, 'find_target', return_value=target), \
+             patch.object(integration, 'register', side_effect=ValueError('retry required')), \
+             patch.object(integration, 'open_session') as opened:
+            self.window.register_bulk(); self.wait_registration()
             opened.assert_not_called()
-        with patch.object(integration,'find_target',return_value=target), \
-             patch.object(integration,'matching_pids',side_effect=lambda _:running), \
-             patch.object(integration,'request_normal_close',side_effect=lambda _:running.clear()), \
-             patch.object(integration,'restart',side_effect=lambda _:running.append(123)), \
-             patch.object(integration,'open_session') as opened, \
-             patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.Yes), \
-             patch.object(QMessageBox,'exec',side_effect=AssertionError('Unrelated missing key warning')):
-            self.window.change_sessions(enable=True,indices=[0]);self.wait_registration()
-            self.assertFalse(self.window.row_paused(rows[0]))
-            opened.assert_called_once_with(target,rows[0])
-        self.assertEqual(self.window.workspace.path.read_bytes(),shared_before)
-        self.assertEqual(integration.bookmark_records(ini.read_bytes())[session_state.identity(rows[4])],original[session_state.identity(rows[4])])
+        self.assertIn(session_state.identity(row()), session_state.applied_disabled(self.store, self.window.workspace.path))
+        with patch.object(integration, 'find_target', return_value=target), \
+             patch.object(integration, 'register', return_value={'target':target.to_dict()}), \
+             patch.object(integration, 'open_session') as opened:
+            self.window.register_bulk(); self.wait_registration()
+            opened.assert_called_once_with(target, row())
+        self.assertFalse(session_state.applied_disabled(self.store, self.window.workspace.path))
 
     def test_conflict_dialog_buttons_return_scoped_review_and_cancel(self):
         wanted=row();record=next(iter(integration.bookmark_records(core.export_bytes([row(user='native')])).values()))
@@ -316,9 +358,12 @@ class SessionInterfaceTests(unittest.TestCase):
         self.assertEqual(integration.bookmark_records(ini.read_bytes()),{})
         self.assertIn('비활성 2개',self.window.status.text())
 
-    def test_global_deactivate_reapplies_already_inactive_rows(self):
+    def test_global_deactivate_waits_for_apply_even_when_already_inactive(self):
         session_state.save_disabled(self.store,self.window.workspace.path,
                                     {session_state.identity(r) for r in self.window.grid.rows()})
         with patch.object(self.window,'start_registration') as start:
             self.window.pause_action.click()
-        self.assertEqual(len(start.call_args.kwargs['operation']['selected']),2)
+            start.assert_not_called()
+            self.window.register_bulk()
+            start.assert_called_once()
+            self.assertEqual(start.call_args.args[0], [])

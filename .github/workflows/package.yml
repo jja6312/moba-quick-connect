@@ -21,6 +21,7 @@ jobs:
       - run: python qa_shared.py qa/shared
       - run: python qa_moba_import.py qa/moba-import
       - run: python qa_session_state.py qa/session-state
+      - run: python qa_deferred_activation.py qa/deferred-activation
       - run: python qa_key_paths.py qa/key-paths
       - run: python qa_nextcloud_paths.py qa/nextcloud-paths
       - run: python qa_duplicate_registration.py qa/duplicate-registration
